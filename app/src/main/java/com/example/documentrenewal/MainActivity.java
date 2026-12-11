@@ -62,7 +62,6 @@ public class MainActivity extends Activity {
     private static final String TAG = "DocumentRenewal";
 
     private final ArrayList<RenewalDocument> documents = new ArrayList<>();
-    private boolean showingHistory;
     private LinearLayout pageContent;
     private DocumentDialogState activeDialogState;
 
@@ -109,70 +108,25 @@ public class MainActivity extends Activity {
         scroll.addView(pageContent);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout navigation = new LinearLayout(this);
-        navigation.setOrientation(LinearLayout.HORIZONTAL);
-        navigation.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        navigation.setBackgroundColor(Color.WHITE);
-        navigation.setPadding(dp(12), dp(8), dp(12), dp(8));
-        navigation.addView(navButton("مستنداتي", !showingHistory, () -> {
-            showingHistory = false;
-            render();
-        }), new LinearLayout.LayoutParams(0, dp(52), 1));
-        navigation.addView(navButton("السجل", showingHistory, () -> {
-            showingHistory = true;
-            render();
-        }), new LinearLayout.LayoutParams(0, dp(52), 1));
-        root.addView(navigation);
-
         setContentView(root);
-        if (showingHistory) {
-            renderHistory();
-        } else {
-            renderDocuments();
-        }
+        renderDocumentLog();
     }
 
-    private void renderDocuments() {
-        pageContent.addView(text("المستندات القادمة", 18, COLOR_TEXT, true), bottomMargin(8));
+    private void renderDocumentLog() {
+        pageContent.addView(text("سجل المستندات", 18, COLOR_TEXT, true), bottomMargin(8));
         addToolsRow();
-        long today = dayNumber(System.currentTimeMillis());
-        ArrayList<RenewalDocument> upcoming = new ArrayList<>();
-        for (RenewalDocument document : documents) {
-            if (dayNumber(document.expiryMillis) >= today) {
-                upcoming.add(document);
-            }
-        }
-        Collections.sort(upcoming, Comparator.comparingLong(d -> d.expiryMillis));
-        if (upcoming.isEmpty()) {
+        Collections.sort(documents, Comparator.comparingInt(d -> d.serialNumber));
+        if (documents.isEmpty()) {
             pageContent.addView(emptyState(
-                    "ما عندك مستندات قادمة",
+                    "سجل المستندات فارغ",
                     "أضف مستندًا وحدد تاريخي الإصدار والانتهاء."));
             return;
         }
-        for (RenewalDocument document : upcoming) {
-            pageContent.addView(documentCard(document), bottomMargin(12));
-        }
-    }
-
-    private void renderHistory() {
-        pageContent.addView(text("السجل", 18, COLOR_TEXT, true), bottomMargin(8));
-        addToolsRow();
-        boolean hasEntries = false;
-        long today = dayNumber(System.currentTimeMillis());
         for (RenewalDocument document : documents) {
-            if (dayNumber(document.expiryMillis) < today) {
-                hasEntries = true;
-                pageContent.addView(documentCard(document), bottomMargin(12));
-            }
+            pageContent.addView(documentCard(document), bottomMargin(12));
             for (RenewalRecord record : document.history) {
-                hasEntries = true;
                 pageContent.addView(renewalCard(document, record), bottomMargin(12));
             }
-        }
-        if (!hasEntries) {
-            pageContent.addView(emptyState(
-                    "السجل فارغ حاليًا",
-                    "ستظهر هنا المستندات المنتهية وعمليات تعديل التواريخ."));
         }
     }
 
@@ -197,6 +151,7 @@ public class MainActivity extends Activity {
     private View documentCard(RenewalDocument document) {
         LinearLayout card = card();
         long days = dayNumber(document.expiryMillis) - dayNumber(System.currentTimeMillis());
+        card.addView(text("المستند رقم " + document.serialNumber, 13, COLOR_MUTED, true));
         card.addView(text(document.name, 17, COLOR_TEXT, true));
         card.addView(text("تاريخ الإصدار: " + formatDate(document.issueMillis),
                 14, COLOR_MUTED, false), topMargin(6));
@@ -236,6 +191,7 @@ public class MainActivity extends Activity {
 
     private View renewalCard(RenewalDocument document, RenewalRecord record) {
         LinearLayout card = card();
+        card.addView(text("المستند رقم " + document.serialNumber, 13, COLOR_MUTED, true));
         card.addView(text(document.name, 16, COLOR_TEXT, true));
         card.addView(text("تم التعديل: " + formatDate(record.changedAtMillis),
                 13, COLOR_MUTED, false), topMargin(5));
@@ -355,6 +311,7 @@ public class MainActivity extends Activity {
             RenewalDocument document = new RenewalDocument(
                     state.id, System.currentTimeMillis(), name,
                     state.issueMillis, state.expiryMillis, state.pdfFileName);
+            document.serialNumber = nextSerialNumber();
             documents.add(document);
             scheduleReminder(document);
         } else {
@@ -740,6 +697,7 @@ public class MainActivity extends Activity {
             }
             documents.clear();
             documents.addAll(restored);
+            normalizeSerialNumbers();
             saveDocuments();
             for (RenewalDocument document : documents) {
                 scheduleReminder(document);
@@ -809,8 +767,43 @@ public class MainActivity extends Activity {
             for (int i = 0; i < array.length(); i++) {
                 documents.add(RenewalDocument.fromJson(array.getJSONObject(i)));
             }
+            normalizeSerialNumbers();
         } catch (JSONException error) {
             throw new IllegalStateException("تعذر قراءة بيانات المستندات المحفوظة", error);
+        }
+    }
+
+    private int nextSerialNumber() {
+        int next = 1;
+        for (RenewalDocument document : documents) {
+            next = Math.max(next, document.serialNumber + 1);
+        }
+        return next;
+    }
+
+    private void normalizeSerialNumbers() {
+        Collections.sort(documents, (left, right) -> {
+            int serialComparison = Integer.compare(left.serialNumber, right.serialNumber);
+            if (left.serialNumber > 0 && right.serialNumber > 0
+                    && serialComparison != 0) {
+                return serialComparison;
+            }
+            int createdComparison = Long.compare(left.createdAtMillis, right.createdAtMillis);
+            return createdComparison != 0
+                    ? createdComparison : Long.compare(left.id, right.id);
+        });
+        java.util.HashSet<Integer> used = new java.util.HashSet<>();
+        int next = 1;
+        for (RenewalDocument document : documents) {
+            if (document.serialNumber > 0 && used.add(document.serialNumber)) {
+                continue;
+            }
+            while (used.contains(next)) {
+                next++;
+            }
+            document.serialNumber = next;
+            used.add(next);
+            next++;
         }
     }
 

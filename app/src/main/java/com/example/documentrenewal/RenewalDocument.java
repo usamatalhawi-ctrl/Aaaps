@@ -13,6 +13,7 @@ final class RenewalDocument {
     long issueMillis;
     long expiryMillis;
     String pdfFileName;
+    int serialNumber;
     final ArrayList<RenewalRecord> history = new ArrayList<>();
 
     RenewalDocument(long id, long createdAtMillis, String name, long issueMillis,
@@ -33,6 +34,7 @@ final class RenewalDocument {
         object.put("issued", issueMillis);
         object.put("expiry", expiryMillis);
         object.put("pdfFile", pdfFileName);
+        object.put("serialNumber", serialNumber);
         JSONArray records = new JSONArray();
         for (RenewalRecord record : history) {
             records.put(record.toJson());
@@ -57,6 +59,7 @@ final class RenewalDocument {
                 document.history.add(RenewalRecord.fromJson(records.getJSONObject(i)));
             }
         }
+        document.serialNumber = object.optInt("serialNumber", 0);
         return document;
     }
 }

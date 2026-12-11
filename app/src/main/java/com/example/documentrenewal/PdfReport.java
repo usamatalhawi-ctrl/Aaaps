@@ -72,6 +72,7 @@ final class PdfReport {
             return lines;
         }
         for (RenewalDocument document : documents) {
+            lines.add("رقم السيريال: " + document.serialNumber);
             long days = dayNumber(document.expiryMillis) - dayNumber(todayMillis);
             lines.add("المستند: " + document.name);
             lines.add("تاريخ الإصدار: " + formatDate(document.issueMillis));
