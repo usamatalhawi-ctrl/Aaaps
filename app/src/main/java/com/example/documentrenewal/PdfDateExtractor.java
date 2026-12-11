@@ -9,10 +9,6 @@ import android.os.ParcelFileDescriptor;
 
 import com.googlecode.tesseract.android.TessBaseAPI;
 
-import org.apache.pdfbox.android.PDFBoxResourceLoader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.text.PDFTextStripper;
-
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -32,22 +28,7 @@ final class PdfDateExtractor {
     }
 
     static Suggestions extract(Context context, File file) throws IOException {
-        PDFBoxResourceLoader.init(context.getApplicationContext());
-        Suggestions embeddedTextDates;
-        try (PDDocument document = PDDocument.load(file)) {
-            PDFTextStripper stripper = new PDFTextStripper();
-            stripper.setSortByPosition(true);
-            embeddedTextDates = fromText(stripper.getText(document));
-        }
-        if (embeddedTextDates.issueMillis != null && embeddedTextDates.expiryMillis != null) {
-            return embeddedTextDates;
-        }
-        Suggestions ocrDates = fromText(readWithOcr(context, file));
-        return new Suggestions(
-                embeddedTextDates.issueMillis != null
-                        ? embeddedTextDates.issueMillis : ocrDates.issueMillis,
-                embeddedTextDates.expiryMillis != null
-                        ? embeddedTextDates.expiryMillis : ocrDates.expiryMillis);
+        return fromText(readWithOcr(context, file));
     }
 
     private static String readWithOcr(Context context, File file) throws IOException {
