@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private final ArrayList<RenewalDocument> documents = new ArrayList<>();
     private boolean showingHistory;
     private LinearLayout pageContent;
-    private DialogState activeDialogState;
+    private DocumentDialogState activeDialogState;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
