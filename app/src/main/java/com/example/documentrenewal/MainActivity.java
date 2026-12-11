@@ -374,9 +374,11 @@ public class MainActivity extends Activity {
                     long value = selected.getTimeInMillis();
                     if (issueDate) {
                         state.issueMillis = value;
+                        state.issueManuallyChosen = true;
                         state.issueButton.setText("تاريخ الإصدار: " + formatDate(value));
                     } else {
                         state.expiryMillis = value;
+                        state.expiryManuallyChosen = true;
                         state.expiryButton.setText("تاريخ الانتهاء: " + formatDate(value));
                     }
                 },
@@ -443,12 +445,54 @@ public class MainActivity extends Activity {
             }
             state.pdfFileName = fileName;
             state.pdfChanged = true;
-            state.pdfButton.setText(pdfButtonText(fileName));
+            state.pdfButton.setText("جارٍ قراءة التواريخ...");
             Toast.makeText(this, "تم حفظ ملف PDF", Toast.LENGTH_SHORT).show();
+            readDatesFromPdf(target, state);
         } catch (IOException error) {
             Log.e(TAG, "تعذر حفظ ملف PDF", error);
             Toast.makeText(this, "تعذر رفع ملف PDF: " + error.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void readDatesFromPdf(File pdfFile, DocumentDialogState state) {
+        new Thread(() -> {
+            PdfDateExtractor.Suggestions suggestions;
+            try {
+                suggestions = PdfDateExtractor.extract(getApplicationContext(), pdfFile);
+            } catch (IOException | RuntimeException error) {
+                Log.e(TAG, "تعذرت قراءة التواريخ من PDF", error);
+                runOnUiThread(() -> {
+                    if (state.dialog != null && state.dialog.isShowing()) {
+                        state.pdfButton.setText(pdfButtonText(state.pdfFileName));
+                        Toast.makeText(this, "تعذرت قراءة PDF؛ أدخل التواريخ يدويًا",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (state.dialog == null || !state.dialog.isShowing()) {
+                    return;
+                }
+                if (suggestions.issueMillis != null && !state.issueManuallyChosen) {
+                    state.issueMillis = suggestions.issueMillis;
+                    state.issueButton.setText("تاريخ الإصدار: " + formatDate(state.issueMillis));
+                }
+                if (suggestions.expiryMillis != null && !state.expiryManuallyChosen) {
+                    state.expiryMillis = suggestions.expiryMillis;
+                    state.expiryButton.setText("تاريخ الانتهاء: " + formatDate(state.expiryMillis));
+                }
+                state.pdfButton.setText(pdfButtonText(state.pdfFileName));
+                if (suggestions.hasDates()) {
+                    Toast.makeText(this, "استخرجت تواريخ من PDF؛ راجعها قبل الحفظ",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this,
+                            "لم أتمكن من قراءة التواريخ؛ راجع الملف وأدخلها يدويًا",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "pdf-date-reader").start();
     }
 
     private void deletePdfFile(String fileName) {
@@ -790,6 +834,8 @@ public class MainActivity extends Activity {
         String pdfFileName;
         boolean pdfChanged;
         boolean saved;
+        boolean issueManuallyChosen;
+        boolean expiryManuallyChosen;
         Button issueButton;
         Button expiryButton;
         Button pdfButton;
