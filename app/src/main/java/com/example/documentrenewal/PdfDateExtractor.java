@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.github.msarhan.ummalqura.calendar.UmmalquraCalendar;
 
 final class PdfDateExtractor {
     private static final Pattern DATE_PATTERN = Pattern.compile(
@@ -147,9 +148,26 @@ final class PdfDateExtractor {
         int a = Integer.parseInt(first);
         int b = Integer.parseInt(second);
         int c = Integer.parseInt(third);
+        if (a >= 1300 && a <= 1600) {
+            long hijriMillis = CalendarDateFormatter.hijriToMillis(a, b, c);
+            if (hijriMillis > 0) {
+                return hijriMillis;
+            }
+        }
         int year;
         int month;
         int day;
+        if (c >= 1300 && c <= 1600) {
+            year = c;
+            month = b;
+            day = a;
+            if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+                long hijriMillis = CalendarDateFormatter.hijriToMillis(year, month, day);
+                if (hijriMillis > 0) {
+                    return hijriMillis;
+                }
+            }
+        }
         if (first.length() == 4 || a > 31) {
             year = a;
             month = b;

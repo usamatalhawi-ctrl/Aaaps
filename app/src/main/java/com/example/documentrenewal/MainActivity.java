@@ -282,6 +282,21 @@ public class MainActivity extends Activity {
         state.openPdfButton.setOnClickListener(v -> openDialogPdf(state));
         form.addView(state.openPdfButton, topMargin(6));
 
+        LinearLayout calendarRow = new LinearLayout(this);
+        calendarRow.setOrientation(LinearLayout.HORIZONTAL);
+        calendarRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        state.gregorianButton = button("ميلادي", Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        state.hijriButton = button("هجري", Color.rgb(239, 239, 249), COLOR_MUTED);
+        state.gregorianButton.setOnClickListener(v -> setCalendarMode(state, false));
+        state.hijriButton.setOnClickListener(v -> setCalendarMode(state, true));
+        calendarRow.addView(state.gregorianButton,
+                new LinearLayout.LayoutParams(0, dp(42), 1));
+        LinearLayout.LayoutParams hijriParams =
+                new LinearLayout.LayoutParams(0, dp(42), 1);
+        hijriParams.setMargins(dp(6), 0, dp(6), 0);
+        calendarRow.addView(state.hijriButton, hijriParams);
+        form.addView(calendarRow, topMargin(8));
+
         state.issueButton = button("تاريخ الإصدار: " + formatDate(state.issueMillis),
                 Color.rgb(239, 239, 249), COLOR_PRIMARY);
         state.issueButton.setOnClickListener(v -> openDatePicker(state, true));
@@ -373,6 +388,10 @@ public class MainActivity extends Activity {
     }
 
     private void openDatePicker(DocumentDialogState state, boolean issueDate) {
+        if (state.useHijri) {
+            openHijriDatePicker(state, issueDate);
+            return;
+        }
         Calendar initial = Calendar.getInstance();
         long current = issueDate ? state.issueMillis : state.expiryMillis;
         if (current > 0) {
@@ -397,6 +416,78 @@ public class MainActivity extends Activity {
                 initial.get(Calendar.YEAR), initial.get(Calendar.MONTH),
                 initial.get(Calendar.DAY_OF_MONTH));
         picker.show();
+    }
+
+    private void setCalendarMode(DocumentDialogState state, boolean useHijri) {
+        state.useHijri = useHijri;
+        state.gregorianButton.setTextColor(useHijri ? COLOR_MUTED : COLOR_PRIMARY);
+        state.hijriButton.setTextColor(useHijri ? COLOR_PRIMARY : COLOR_MUTED);
+        updateDateButtonLabels(state);
+    }
+
+    private void openHijriDatePicker(DocumentDialogState state, boolean issueDate) {
+        long current = issueDate ? state.issueMillis : state.expiryMillis;
+        int[] initial = current > 0
+                ? CalendarDateFormatter.millisToHijri(current)
+                : new int[]{1447, 1, 1};
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText dayInput = new EditText(this);
+        dayInput.setHint("اليوم");
+        dayInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        dayInput.setText(String.valueOf(initial[2]));
+        EditText monthInput = new EditText(this);
+        monthInput.setHint("الشهر (1 إلى 12)");
+        monthInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        monthInput.setText(String.valueOf(initial[1]));
+        EditText yearInput = new EditText(this);
+        yearInput.setHint("السنة الهجرية");
+        yearInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        yearInput.setText(String.valueOf(initial[0]));
+        form.addView(dayInput);
+        form.addView(monthInput);
+        form.addView(yearInput);
+
+        AlertDialog picker = new AlertDialog.Builder(this)
+                .setTitle(issueDate ? "تاريخ الإصدار الهجري" : "تاريخ الانتهاء الهجري")
+                .setView(form)
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("اختيار", null)
+                .create();
+        picker.setOnShowListener(ignored -> picker.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    try {
+                        int day = Integer.parseInt(dayInput.getText().toString().trim());
+                        int month = Integer.parseInt(monthInput.getText().toString().trim());
+                        int year = Integer.parseInt(yearInput.getText().toString().trim());
+                        long millis = CalendarDateFormatter.hijriToMillis(year, month, day);
+                        if (millis <= 0) {
+                            throw new IllegalArgumentException();
+                        }
+                        if (issueDate) {
+                            state.issueMillis = millis;
+                            state.issueManuallyChosen = true;
+                        } else {
+                            state.expiryMillis = millis;
+                            state.expiryManuallyChosen = true;
+                        }
+                        updateDateButtonLabels(state);
+                        picker.dismiss();
+                    } catch (NumberFormatException | IllegalArgumentException invalid) {
+                        Toast.makeText(this, "تحقق من التاريخ الهجري",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }));
+        picker.show();
+    }
+
+    private void updateDateButtonLabels(DocumentDialogState state) {
+        state.issueButton.setText("تاريخ الإصدار: " + formatDate(state.issueMillis));
+        state.expiryButton.setText(state.expiryMillis == 0
+                ? "اختر تاريخ الانتهاء"
+                : "تاريخ الانتهاء: " + formatDate(state.expiryMillis));
     }
 
     private void choosePdf(DocumentDialogState state) {
@@ -857,8 +948,7 @@ public class MainActivity extends Activity {
     }
 
     private String formatDate(long millis) {
-        return DateFormat.getDateInstance(DateFormat.MEDIUM, new Locale("ar"))
-                .format(new Date(millis));
+        return CalendarDateFormatter.both(millis);
     }
 
     private int dp(int value) {
@@ -876,10 +966,13 @@ public class MainActivity extends Activity {
         boolean saved;
         boolean issueManuallyChosen;
         boolean expiryManuallyChosen;
+        boolean useHijri;
         Button issueButton;
         Button expiryButton;
         Button pdfButton;
         Button openPdfButton;
+        Button gregorianButton;
+        Button hijriButton;
         AlertDialog dialog;
 
         DocumentDialogState(long id, RenewalDocument existing, long issueMillis,

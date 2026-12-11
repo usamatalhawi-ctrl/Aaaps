@@ -106,7 +106,6 @@ final class PdfReport {
     }
 
     private static String formatDate(long millis) {
-        return DateFormat.getDateInstance(DateFormat.MEDIUM, new Locale("ar"))
-                .format(new Date(millis));
+        return CalendarDateFormatter.both(millis);
     }
 }
