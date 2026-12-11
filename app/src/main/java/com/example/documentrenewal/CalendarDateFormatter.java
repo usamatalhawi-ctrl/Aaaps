@@ -44,7 +44,7 @@ final class CalendarDateFormatter {
         calendar.set(Calendar.MILLISECOND, 999);
         try {
             return calendar.getTimeInMillis();
-        } catch (IllegalArgumentException | RuntimeException invalid) {
+        } catch (RuntimeException invalid) {
             return -1;
         }
     }

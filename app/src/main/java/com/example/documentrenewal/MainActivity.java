@@ -475,7 +475,7 @@ public class MainActivity extends Activity {
                         }
                         updateDateButtonLabels(state);
                         picker.dismiss();
-                    } catch (NumberFormatException | IllegalArgumentException invalid) {
+                    } catch (IllegalArgumentException invalid) {
                         Toast.makeText(this, "تحقق من التاريخ الهجري",
                                 Toast.LENGTH_SHORT).show();
                     }
