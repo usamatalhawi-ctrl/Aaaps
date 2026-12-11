@@ -6,14 +6,21 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -21,10 +28,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import org.json.JSONArray;
 import org.json.JSONException;
-import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -32,19 +45,26 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private static final String PREFS = "documents";
     private static final String KEY_ITEMS = "items";
-    private static final int NOTIFICATION_PERMISSION_REQUEST = 24;
+    private static final int REQUEST_NOTIFICATIONS = 24;
+    private static final int REQUEST_PDF = 31;
+    private static final int REQUEST_BACKUP = 32;
+    private static final int REQUEST_RESTORE = 33;
+    private static final int REQUEST_REPORT = 34;
     private static final int COLOR_PRIMARY = Color.rgb(82, 71, 190);
     private static final int COLOR_TEXT = Color.rgb(37, 43, 61);
     private static final int COLOR_MUTED = Color.rgb(112, 119, 137);
     private static final int COLOR_BACKGROUND = Color.rgb(246, 247, 251);
+    private static final String TAG = "DocumentRenewal";
 
     private final ArrayList<RenewalDocument> documents = new ArrayList<>();
     private boolean showingHistory;
     private LinearLayout pageContent;
+    private DialogState activeDialogState;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,6 +76,7 @@ public class MainActivity extends Activity {
         loadDocuments();
         createNotificationChannel();
         render();
+        new Handler(Looper.getMainLooper()).postDelayed(this::showExpiryAlert, 600);
     }
 
     private void render() {
@@ -71,10 +92,8 @@ public class MainActivity extends Activity {
 
         LinearLayout titleBlock = new LinearLayout(this);
         titleBlock.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text("تجديد مستنداتي", 23, COLOR_TEXT, true);
-        TextView subtitle = text("تابع مواعيد انتهاء مستنداتك", 14, COLOR_MUTED, false);
-        titleBlock.addView(title);
-        titleBlock.addView(subtitle);
+        titleBlock.addView(text("تجديد مستنداتي", 23, COLOR_TEXT, true));
+        titleBlock.addView(text("تابع مواعيد انتهاء مستنداتك", 14, COLOR_MUTED, false));
         header.addView(titleBlock, new LinearLayout.LayoutParams(0, -2, 1));
 
         Button add = button("+ إضافة", COLOR_PRIMARY, Color.WHITE);
@@ -114,37 +133,36 @@ public class MainActivity extends Activity {
     }
 
     private void renderDocuments() {
-        TextView heading = text("المستندات القادمة", 18, COLOR_TEXT, true);
-        pageContent.addView(heading, bottomMargin(12));
-        long today = startOfToday();
+        pageContent.addView(text("المستندات القادمة", 18, COLOR_TEXT, true), bottomMargin(8));
+        addToolsRow();
+        long today = dayNumber(System.currentTimeMillis());
         ArrayList<RenewalDocument> upcoming = new ArrayList<>();
         for (RenewalDocument document : documents) {
-            if (document.expiryMillis >= today) {
+            if (dayNumber(document.expiryMillis) >= today) {
                 upcoming.add(document);
             }
         }
         Collections.sort(upcoming, Comparator.comparingLong(d -> d.expiryMillis));
-
         if (upcoming.isEmpty()) {
             pageContent.addView(emptyState(
                     "ما عندك مستندات قادمة",
-                    "أضف مستندًا وسنذكّرك قبل موعد انتهائه."));
+                    "أضف مستندًا وحدد تاريخي الإصدار والانتهاء."));
             return;
         }
         for (RenewalDocument document : upcoming) {
-            pageContent.addView(documentCard(document, false), bottomMargin(12));
+            pageContent.addView(documentCard(document), bottomMargin(12));
         }
     }
 
     private void renderHistory() {
-        TextView heading = text("السجل", 18, COLOR_TEXT, true);
-        pageContent.addView(heading, bottomMargin(12));
+        pageContent.addView(text("السجل", 18, COLOR_TEXT, true), bottomMargin(8));
+        addToolsRow();
         boolean hasEntries = false;
-        long today = startOfToday();
+        long today = dayNumber(System.currentTimeMillis());
         for (RenewalDocument document : documents) {
-            if (document.expiryMillis < today) {
+            if (dayNumber(document.expiryMillis) < today) {
                 hasEntries = true;
-                pageContent.addView(documentCard(document, true), bottomMargin(12));
+                pageContent.addView(documentCard(document), bottomMargin(12));
             }
             for (RenewalRecord record : document.history) {
                 hasEntries = true;
@@ -154,107 +172,94 @@ public class MainActivity extends Activity {
         if (!hasEntries) {
             pageContent.addView(emptyState(
                     "السجل فارغ حاليًا",
-                    "ستظهر هنا المستندات المنتهية وعمليات التجديد."));
+                    "ستظهر هنا المستندات المنتهية وعمليات تعديل التواريخ."));
         }
     }
 
-    private View documentCard(RenewalDocument document, boolean expired) {
-        LinearLayout card = card();
-        TextView name = text(document.name, 17, COLOR_TEXT, true);
-        TextView date = text((expired ? "انتهى في " : "ينتهي في ")
-                + formatDate(document.expiryMillis), 14, COLOR_MUTED, false);
-        card.addView(name);
-        card.addView(date, topMargin(5));
+    private void addToolsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        Button backup = button("نسخ", Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        backup.setOnClickListener(v -> requestBackup());
+        Button restore = button("استعادة", Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        restore.setOnClickListener(v -> requestRestore());
+        Button report = button("تقرير PDF", Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        report.setOnClickListener(v -> requestReport());
+        row.addView(backup, new LinearLayout.LayoutParams(0, dp(44), 1));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, dp(44), 1);
+        middle.setMargins(dp(6), 0, dp(6), 0);
+        row.addView(restore, middle);
+        row.addView(report, new LinearLayout.LayoutParams(0, dp(44), 1));
+        pageContent.addView(row, bottomMargin(14));
+    }
 
-        if (!expired) {
-            long days = Math.max(0, (document.expiryMillis - startOfToday()) / 86_400_000L);
-            String remaining = days == 0 ? "ينتهي اليوم" : "متبقي " + days + " يوم";
-            card.addView(text(remaining, 13, COLOR_PRIMARY, true), topMargin(8));
-        }
+    private View documentCard(RenewalDocument document) {
+        LinearLayout card = card();
+        long days = dayNumber(document.expiryMillis) - dayNumber(System.currentTimeMillis());
+        card.addView(text(document.name, 17, COLOR_TEXT, true));
+        card.addView(text("تاريخ الإصدار: " + formatDate(document.issueMillis),
+                14, COLOR_MUTED, false), topMargin(6));
+        card.addView(text("تاريخ الانتهاء: " + formatDate(document.expiryMillis),
+                14, COLOR_MUTED, false), topMargin(3));
+        String status = days < 0
+                ? "منتهي منذ " + Math.abs(days) + " يوم"
+                : days == 0 ? "ينتهي اليوم" : "متبقي " + days + " يوم للتجديد";
+        int statusColor = days < 0 || days < 30
+                ? Color.rgb(181, 74, 54) : COLOR_PRIMARY;
+        card.addView(text(status, 14, statusColor, true), topMargin(8));
+
+        Button pdf = button(document.pdfFileName.isEmpty() ? "رفع ملف PDF" : "فتح ملف PDF",
+                Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        pdf.setOnClickListener(v -> {
+            if (document.pdfFileName.isEmpty()) {
+                showDocumentDialog(document);
+            } else {
+                openPdf(document);
+            }
+        });
+        card.addView(pdf, topMargin(10));
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        Button renew = button("تجديد", COLOR_PRIMARY, Color.WHITE);
-        renew.setOnClickListener(v -> showDocumentDialog(document));
-        actions.addView(renew);
+        Button edit = button("تعديل التواريخ", COLOR_PRIMARY, Color.WHITE);
+        edit.setOnClickListener(v -> showDocumentDialog(document));
+        actions.addView(edit);
         Button delete = button("حذف", Color.rgb(245, 235, 238), Color.rgb(164, 54, 74));
         delete.setOnClickListener(v -> confirmDelete(document));
         LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(-2, dp(42));
         deleteParams.setMargins(dp(8), 0, 0, 0);
         actions.addView(delete, deleteParams);
-        card.addView(actions, topMargin(12));
+        card.addView(actions, topMargin(10));
         return card;
     }
 
     private View renewalCard(RenewalDocument document, RenewalRecord record) {
         LinearLayout card = card();
         card.addView(text(document.name, 16, COLOR_TEXT, true));
-        card.addView(text("تم التجديد " + formatDate(record.renewedAtMillis), 13, COLOR_MUTED, false),
-                topMargin(5));
-        card.addView(text("تاريخ الانتهاء السابق: " + formatDate(record.previousExpiryMillis),
-                13, COLOR_MUTED, false), topMargin(3));
-        card.addView(text("تاريخ الانتهاء الجديد: " + formatDate(record.newExpiryMillis),
+        card.addView(text("تم التعديل: " + formatDate(record.changedAtMillis),
+                13, COLOR_MUTED, false), topMargin(5));
+        if (record.previousIssueMillis > 0 && record.newIssueMillis > 0) {
+            card.addView(text("الإصدار: " + formatDate(record.previousIssueMillis)
+                            + " ← " + formatDate(record.newIssueMillis),
+                    13, COLOR_MUTED, false), topMargin(3));
+        }
+        card.addView(text("الانتهاء: " + formatDate(record.previousExpiryMillis)
+                        + " ← " + formatDate(record.newExpiryMillis),
                 13, COLOR_PRIMARY, true), topMargin(3));
         return card;
     }
 
-    private LinearLayout card() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(16), dp(15), dp(16), dp(15));
-        layout.setBackgroundColor(Color.WHITE);
-        layout.setElevation(dp(2));
-        layout.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        return layout;
-    }
-
-    private View emptyState(String title, String detail) {
-        LinearLayout state = new LinearLayout(this);
-        state.setOrientation(LinearLayout.VERTICAL);
-        state.setGravity(Gravity.CENTER);
-        state.setPadding(dp(20), dp(52), dp(20), dp(52));
-        state.addView(text(title, 17, COLOR_TEXT, true));
-        state.addView(text(detail, 14, COLOR_MUTED, false), topMargin(8));
-        return state;
-    }
-
-    private Button navButton(String label, boolean selected, Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(14);
-        button.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
-        button.setTextColor(selected ? COLOR_PRIMARY : COLOR_MUTED);
-        button.setBackgroundColor(Color.TRANSPARENT);
-        button.setOnClickListener(v -> action.run());
-        return button;
-    }
-
-    private Button button(String label, int background, int foreground) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(14);
-        button.setTextColor(foreground);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(background));
-        button.setMinHeight(dp(42));
-        button.setPadding(dp(12), 0, dp(12), 0);
-        return button;
-    }
-
-    private TextView text(String value, int size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        view.setGravity(Gravity.RIGHT);
-        if (bold) {
-            view.setTypeface(null, Typeface.BOLD);
-        }
-        return view;
-    }
-
     private void showDocumentDialog(RenewalDocument existing) {
+        long id = existing == null ? System.currentTimeMillis() : existing.id;
+        long issueMillis = existing == null ? dateAtEndOfDay(System.currentTimeMillis())
+                : existing.issueMillis;
+        long expiryMillis = existing == null ? 0 : existing.expiryMillis;
+        DocumentDialogState state = new DocumentDialogState(
+                id, existing, issueMillis, expiryMillis,
+                existing == null ? "" : existing.pdfFileName);
+        activeDialogState = state;
+
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(22), dp(8), dp(22), 0);
@@ -266,74 +271,199 @@ public class MainActivity extends Activity {
         }
         form.addView(nameInput);
 
-        final long[] expiry = {existing == null ? 0 : existing.expiryMillis};
-        Button dateButton = button(
-                expiry[0] == 0 ? "اختر تاريخ الانتهاء" : formatDate(expiry[0]),
+        state.pdfButton = button(pdfButtonText(state.pdfFileName),
                 Color.rgb(239, 239, 249), COLOR_PRIMARY);
-        dateButton.setOnClickListener(v -> openDatePicker(expiry, dateButton));
-        LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(-1, dp(48));
-        dateParams.setMargins(0, dp(10), 0, 0);
-        form.addView(dateButton, dateParams);
+        state.pdfButton.setOnClickListener(v -> choosePdf(state));
+        form.addView(state.pdfButton, topMargin(8));
+
+        state.issueButton = button("تاريخ الإصدار: " + formatDate(state.issueMillis),
+                Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        state.issueButton.setOnClickListener(v -> openDatePicker(state, true));
+        form.addView(state.issueButton, topMargin(8));
+
+        state.expiryButton = button(
+                state.expiryMillis == 0 ? "اختر تاريخ الانتهاء"
+                        : "تاريخ الانتهاء: " + formatDate(state.expiryMillis),
+                Color.rgb(239, 239, 249), COLOR_PRIMARY);
+        state.expiryButton.setOnClickListener(v -> openDatePicker(state, false));
+        form.addView(state.expiryButton, topMargin(8));
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(existing == null ? "إضافة مستند" : "تجديد المستند")
+                .setTitle(existing == null ? "إضافة مستند" : "تعديل بيانات المستند")
                 .setView(form)
                 .setNegativeButton("إلغاء", null)
                 .setPositiveButton(existing == null ? "إضافة" : "حفظ", null)
                 .create();
+        state.dialog = dialog;
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener(v -> {
-                    String name = nameInput.getText().toString().trim();
-                    if (name.isEmpty()) {
-                        nameInput.setError("اكتب اسم المستند");
-                        return;
-                    }
-                    if (expiry[0] == 0) {
-                        Toast.makeText(this, "اختر تاريخ الانتهاء", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (existing == null) {
-                        RenewalDocument document = new RenewalDocument(
-                                System.currentTimeMillis(), name, expiry[0]);
-                        documents.add(document);
-                        scheduleReminder(document);
-                    } else {
-                        existing.name = name;
-                        if (expiry[0] != existing.expiryMillis) {
-                            existing.history.add(new RenewalRecord(
-                                    System.currentTimeMillis(), existing.expiryMillis, expiry[0]));
-                            existing.expiryMillis = expiry[0];
-                            scheduleReminder(existing);
-                        }
-                    }
-                    saveDocuments();
-                    dialog.dismiss();
-                    render();
-                    if (Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(
-                                new String[]{Manifest.permission.POST_NOTIFICATIONS},
-                                NOTIFICATION_PERMISSION_REQUEST);
-                    }
-                }));
+                .setOnClickListener(v -> saveDocument(state, nameInput.getText().toString(), dialog)));
+        dialog.setOnDismissListener(ignored -> {
+            if (!state.saved && state.pdfChanged) {
+                deletePdfFile(state.pdfFileName);
+            }
+            if (activeDialogState == state) {
+                activeDialogState = null;
+            }
+        });
         dialog.show();
     }
 
-    private void openDatePicker(long[] target, Button dateButton) {
-        Calendar initial = Calendar.getInstance();
-        if (target[0] > 0) {
-            initial.setTimeInMillis(target[0]);
+    private void saveDocument(DocumentDialogState state, String rawName, AlertDialog dialog) {
+        String name = rawName.trim();
+        if (name.isEmpty()) {
+            Toast.makeText(this, "اكتب اسم المستند", Toast.LENGTH_SHORT).show();
+            return;
         }
-        DatePickerDialog picker = new DatePickerDialog(this, (view, year, month, day) -> {
-            Calendar selected = Calendar.getInstance();
-            selected.set(year, month, day, 23, 59, 59);
-            selected.set(Calendar.MILLISECOND, 999);
-            target[0] = selected.getTimeInMillis();
-            dateButton.setText(formatDate(target[0]));
-        }, initial.get(Calendar.YEAR), initial.get(Calendar.MONTH),
+        if (state.issueMillis <= 0 || state.expiryMillis <= 0) {
+            Toast.makeText(this, "حدد تاريخ الإصدار والانتهاء", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (dayNumber(state.expiryMillis) <= dayNumber(state.issueMillis)) {
+            Toast.makeText(this, "يجب أن يكون تاريخ الانتهاء بعد تاريخ الإصدار", Toast.LENGTH_SHORT)
+                    .show();
+            return;
+        }
+
+        if (state.existing == null) {
+            RenewalDocument document = new RenewalDocument(
+                    state.id, System.currentTimeMillis(), name,
+                    state.issueMillis, state.expiryMillis, state.pdfFileName);
+            documents.add(document);
+            scheduleReminder(document);
+        } else {
+            RenewalDocument document = state.existing;
+            boolean datesChanged = document.issueMillis != state.issueMillis
+                    || document.expiryMillis != state.expiryMillis;
+            if (datesChanged) {
+                document.history.add(new RenewalRecord(
+                        System.currentTimeMillis(),
+                        document.issueMillis,
+                        document.expiryMillis,
+                        state.issueMillis,
+                        state.expiryMillis));
+            }
+            String oldPdfFileName = document.pdfFileName;
+            document.name = name;
+            document.issueMillis = state.issueMillis;
+            document.expiryMillis = state.expiryMillis;
+            document.pdfFileName = state.pdfFileName;
+            scheduleReminder(document);
+            if (!oldPdfFileName.isEmpty() && !oldPdfFileName.equals(document.pdfFileName)) {
+                deletePdfFile(oldPdfFileName);
+            }
+        }
+        state.saved = true;
+        saveDocuments();
+        dialog.dismiss();
+        render();
+        requestNotificationPermissionIfNeeded();
+        showExpiryAlert();
+    }
+
+    private void openDatePicker(DocumentDialogState state, boolean issueDate) {
+        Calendar initial = Calendar.getInstance();
+        long current = issueDate ? state.issueMillis : state.expiryMillis;
+        if (current > 0) {
+            initial.setTimeInMillis(current);
+        }
+        DatePickerDialog picker = new DatePickerDialog(this,
+                (view, year, month, day) -> {
+                    Calendar selected = Calendar.getInstance();
+                    selected.set(year, month, day, 23, 59, 59);
+                    selected.set(Calendar.MILLISECOND, 999);
+                    long value = selected.getTimeInMillis();
+                    if (issueDate) {
+                        state.issueMillis = value;
+                        state.issueButton.setText("تاريخ الإصدار: " + formatDate(value));
+                    } else {
+                        state.expiryMillis = value;
+                        state.expiryButton.setText("تاريخ الانتهاء: " + formatDate(value));
+                    }
+                },
+                initial.get(Calendar.YEAR), initial.get(Calendar.MONTH),
                 initial.get(Calendar.DAY_OF_MONTH));
         picker.show();
+    }
+
+    private void choosePdf(DocumentDialogState state) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        try {
+            startActivityForResult(intent, REQUEST_PDF);
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(this, "لا يوجد تطبيق لاختيار الملفات", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openPdf(RenewalDocument document) {
+        try {
+            File file = DocumentBackup.safePdfFile(
+                    DocumentBackup.documentsDirectory(this), document.pdfFileName);
+            Uri uri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/pdf");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+        } catch (IOException error) {
+            Log.e(TAG, "تعذر فتح ملف PDF", error);
+            Toast.makeText(this, "تعذر فتح ملف PDF", Toast.LENGTH_LONG).show();
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(this, "لا يوجد تطبيق لفتح ملفات PDF", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void copyPdf(Uri sourceUri, DocumentDialogState state) {
+        String fileName = state.id + "_" + System.nanoTime() + ".pdf";
+        try {
+            File directory = DocumentBackup.documentsDirectory(this);
+            if (!directory.exists() && !directory.mkdirs()) {
+                throw new IOException("تعذر إنشاء مجلد المستندات");
+            }
+            File target = DocumentBackup.safePdfFile(directory, fileName);
+            InputStream input = getContentResolver().openInputStream(sourceUri);
+            if (input == null) {
+                throw new IOException("تعذر قراءة ملف PDF");
+            }
+            try (InputStream source = input; OutputStream output = new FileOutputStream(target)) {
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int count;
+                while ((count = source.read(buffer)) != -1) {
+                    total += count;
+                    if (total > 50 * 1024 * 1024) {
+                        throw new IOException("حجم ملف PDF أكبر من 50 ميجابايت");
+                    }
+                    output.write(buffer, 0, count);
+                }
+            }
+            if (state.pdfChanged) {
+                deletePdfFile(state.pdfFileName);
+            }
+            state.pdfFileName = fileName;
+            state.pdfChanged = true;
+            state.pdfButton.setText(pdfButtonText(fileName));
+            Toast.makeText(this, "تم حفظ ملف PDF", Toast.LENGTH_SHORT).show();
+        } catch (IOException error) {
+            Log.e(TAG, "تعذر حفظ ملف PDF", error);
+            Toast.makeText(this, "تعذر رفع ملف PDF: " + error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void deletePdfFile(String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return;
+        }
+        try {
+            File file = DocumentBackup.safePdfFile(
+                    DocumentBackup.documentsDirectory(this), fileName);
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "تعذر حذف ملف PDF قديم: " + fileName);
+            }
+        } catch (IOException error) {
+            Log.e(TAG, "تعذر حذف ملف PDF", error);
+        }
     }
 
     private void confirmDelete(RenewalDocument document) {
@@ -344,10 +474,157 @@ public class MainActivity extends Activity {
                 .setPositiveButton("حذف", (dialog, which) -> {
                     documents.remove(document);
                     cancelReminder(document);
+                    deletePdfFile(document.pdfFileName);
                     saveDocuments();
                     render();
                 })
                 .show();
+    }
+
+    private void requestBackup() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "document-renewal-backup.zip");
+        startActivityForResult(intent, REQUEST_BACKUP);
+    }
+
+    private void requestRestore() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        startActivityForResult(intent, REQUEST_RESTORE);
+    }
+
+    private void requestReport() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        intent.putExtra(Intent.EXTRA_TITLE, "document-renewal-report.pdf");
+        startActivityForResult(intent, REQUEST_REPORT);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (requestCode == REQUEST_PDF) {
+            if (activeDialogState != null) {
+                copyPdf(uri, activeDialogState);
+            }
+        } else if (requestCode == REQUEST_BACKUP) {
+            writeBackup(uri);
+        } else if (requestCode == REQUEST_RESTORE) {
+            confirmRestore(uri);
+        } else if (requestCode == REQUEST_REPORT) {
+            writeReport(uri);
+        }
+    }
+
+    private void writeBackup(Uri uri) {
+        try {
+            OutputStream output = getContentResolver().openOutputStream(uri);
+            if (output == null) {
+                throw new IOException("تعذر فتح مكان حفظ النسخة");
+            }
+            try (OutputStream stream = output) {
+                DocumentBackup.write(this, stream, documents);
+            }
+            Toast.makeText(this, "تم إنشاء النسخة الاحتياطية", Toast.LENGTH_LONG).show();
+        } catch (IOException | JSONException error) {
+            Log.e(TAG, "تعذر إنشاء النسخة الاحتياطية", error);
+            Toast.makeText(this, "تعذر إنشاء النسخة: " + error.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmRestore(Uri uri) {
+        new AlertDialog.Builder(this)
+                .setTitle("استعادة النسخة")
+                .setMessage("سيتم استبدال السجلات الحالية بمحتوى النسخة الاحتياطية. هل تريد المتابعة؟")
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("استعادة", (dialog, which) -> restoreBackup(uri))
+                .show();
+    }
+
+    private void restoreBackup(Uri uri) {
+        try {
+            InputStream input = getContentResolver().openInputStream(uri);
+            if (input == null) {
+                throw new IOException("تعذر قراءة النسخة الاحتياطية");
+            }
+            ArrayList<RenewalDocument> restored;
+            try (InputStream stream = input) {
+                restored = DocumentBackup.read(this, stream);
+            }
+            for (RenewalDocument document : documents) {
+                cancelReminder(document);
+            }
+            documents.clear();
+            documents.addAll(restored);
+            saveDocuments();
+            for (RenewalDocument document : documents) {
+                scheduleReminder(document);
+            }
+            render();
+            showExpiryAlert();
+            Toast.makeText(this, "تمت استعادة السجلات", Toast.LENGTH_LONG).show();
+        } catch (IOException | JSONException error) {
+            Log.e(TAG, "تعذرت استعادة النسخة الاحتياطية", error);
+            Toast.makeText(this, "تعذرت الاستعادة: " + error.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void writeReport(Uri uri) {
+        try {
+            OutputStream output = getContentResolver().openOutputStream(uri);
+            if (output == null) {
+                throw new IOException("تعذر فتح مكان حفظ التقرير");
+            }
+            try (OutputStream stream = output) {
+                PdfReport.write(stream, documents, System.currentTimeMillis());
+            }
+            Toast.makeText(this, "تم إنشاء تقرير PDF", Toast.LENGTH_LONG).show();
+        } catch (IOException error) {
+            Log.e(TAG, "تعذر إنشاء تقرير PDF", error);
+            Toast.makeText(this, "تعذر إنشاء التقرير: " + error.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showExpiryAlert() {
+        ArrayList<RenewalDocument> urgent = new ArrayList<>();
+        long today = dayNumber(System.currentTimeMillis());
+        for (RenewalDocument document : documents) {
+            long days = dayNumber(document.expiryMillis) - today;
+            if (days >= 0 && days < 30) {
+                urgent.add(document);
+            }
+        }
+        if (urgent.isEmpty() || isFinishing()) {
+            return;
+        }
+        StringBuilder message = new StringBuilder();
+        for (RenewalDocument document : urgent) {
+            long days = dayNumber(document.expiryMillis) - today;
+            message.append("• ").append(document.name).append(": متبقي ")
+                    .append(days).append(" يوم\n");
+        }
+        AlertDialog alert = new AlertDialog.Builder(this)
+                .setTitle("تنبيه: موعد التجديد قريب")
+                .setMessage(message.toString().trim())
+                .setPositiveButton("حسنًا", null)
+                .create();
+        alert.setOnShowListener(ignored -> {
+            ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90);
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 700);
+            new Handler(Looper.getMainLooper()).postDelayed(tone::release, 900);
+        });
+        alert.show();
     }
 
     private void loadDocuments() {
@@ -395,18 +672,73 @@ public class MainActivity extends Activity {
         }
     }
 
-    private long startOfToday() {
-        Calendar calendar = Calendar.getInstance();
-        calendar.set(Calendar.HOUR_OF_DAY, 0);
-        calendar.set(Calendar.MINUTE, 0);
-        calendar.set(Calendar.SECOND, 0);
-        calendar.set(Calendar.MILLISECOND, 0);
-        return calendar.getTimeInMillis();
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_NOTIFICATIONS);
+        }
     }
 
-    private String formatDate(long millis) {
-        DateFormat format = DateFormat.getDateInstance(DateFormat.MEDIUM, new Locale("ar"));
-        return format.format(new Date(millis));
+    private String pdfButtonText(String fileName) {
+        return fileName == null || fileName.isEmpty() ? "رفع ملف PDF" : "تم إرفاق ملف PDF";
+    }
+
+    private Button navButton(String label, boolean selected, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+        button.setTextColor(selected ? COLOR_PRIMARY : COLOR_MUTED);
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private Button button(String label, int background, int foreground) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(13);
+        button.setTextColor(foreground);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(background));
+        button.setMinHeight(dp(42));
+        button.setPadding(dp(8), 0, dp(8), 0);
+        return button;
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setGravity(Gravity.RIGHT);
+        if (bold) {
+            view.setTypeface(null, Typeface.BOLD);
+        }
+        return view;
+    }
+
+    private LinearLayout card() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(16), dp(15), dp(16), dp(15));
+        layout.setBackgroundColor(Color.WHITE);
+        layout.setElevation(dp(2));
+        layout.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        return layout;
+    }
+
+    private View emptyState(String title, String detail) {
+        LinearLayout state = new LinearLayout(this);
+        state.setOrientation(LinearLayout.VERTICAL);
+        state.setGravity(Gravity.CENTER);
+        state.setPadding(dp(20), dp(52), dp(20), dp(52));
+        state.addView(text(title, 17, COLOR_TEXT, true));
+        state.addView(text(detail, 14, COLOR_MUTED, false), topMargin(8));
+        return state;
     }
 
     private LinearLayout.LayoutParams topMargin(int margin) {
@@ -421,72 +753,56 @@ public class MainActivity extends Activity {
         return params;
     }
 
+    private long dateAtEndOfDay(long millis) {
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(millis);
+        calendar.set(Calendar.HOUR_OF_DAY, 23);
+        calendar.set(Calendar.MINUTE, 59);
+        calendar.set(Calendar.SECOND, 59);
+        calendar.set(Calendar.MILLISECOND, 999);
+        return calendar.getTimeInMillis();
+    }
+
+    private long dayNumber(long millis) {
+        Calendar local = Calendar.getInstance();
+        local.setTimeInMillis(millis);
+        Calendar utc = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        utc.clear();
+        utc.set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH));
+        return Math.floorDiv(utc.getTimeInMillis(), TimeUnit.DAYS.toMillis(1));
+    }
+
+    private String formatDate(long millis) {
+        return DateFormat.getDateInstance(DateFormat.MEDIUM, new Locale("ar"))
+                .format(new Date(millis));
+    }
+
     private int dp(int value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
-}
 
-final class RenewalDocument {
-    final long id;
-    String name;
-    long expiryMillis;
-    final ArrayList<RenewalRecord> history = new ArrayList<>();
+    private final class DocumentDialogState {
+        final long id;
+        final RenewalDocument existing;
+        final String originalPdfFileName;
+        long issueMillis;
+        long expiryMillis;
+        String pdfFileName;
+        boolean pdfChanged;
+        boolean saved;
+        Button issueButton;
+        Button expiryButton;
+        Button pdfButton;
+        AlertDialog dialog;
 
-    RenewalDocument(long id, String name, long expiryMillis) {
-        this.id = id;
-        this.name = name;
-        this.expiryMillis = expiryMillis;
-    }
-
-    JSONObject toJson() throws JSONException {
-        JSONObject object = new JSONObject();
-        object.put("id", id);
-        object.put("name", name);
-        object.put("expiry", expiryMillis);
-        JSONArray records = new JSONArray();
-        for (RenewalRecord record : history) {
-            records.put(record.toJson());
+        DocumentDialogState(long id, RenewalDocument existing, long issueMillis,
+                            long expiryMillis, String pdfFileName) {
+            this.id = id;
+            this.existing = existing;
+            this.issueMillis = issueMillis;
+            this.expiryMillis = expiryMillis;
+            this.pdfFileName = pdfFileName;
+            this.originalPdfFileName = pdfFileName;
         }
-        object.put("history", records);
-        return object;
-    }
-
-    static RenewalDocument fromJson(JSONObject object) throws JSONException {
-        RenewalDocument document = new RenewalDocument(
-                object.getLong("id"), object.getString("name"), object.getLong("expiry"));
-        JSONArray records = object.optJSONArray("history");
-        if (records != null) {
-            for (int i = 0; i < records.length(); i++) {
-                document.history.add(RenewalRecord.fromJson(records.getJSONObject(i)));
-            }
-        }
-        return document;
-    }
-}
-
-final class RenewalRecord {
-    final long renewedAtMillis;
-    final long previousExpiryMillis;
-    final long newExpiryMillis;
-
-    RenewalRecord(long renewedAtMillis, long previousExpiryMillis, long newExpiryMillis) {
-        this.renewedAtMillis = renewedAtMillis;
-        this.previousExpiryMillis = previousExpiryMillis;
-        this.newExpiryMillis = newExpiryMillis;
-    }
-
-    JSONObject toJson() throws JSONException {
-        JSONObject object = new JSONObject();
-        object.put("renewedAt", renewedAtMillis);
-        object.put("previousExpiry", previousExpiryMillis);
-        object.put("newExpiry", newExpiryMillis);
-        return object;
-    }
-
-    static RenewalRecord fromJson(JSONObject object) throws JSONException {
-        return new RenewalRecord(
-                object.getLong("renewedAt"),
-                object.getLong("previousExpiry"),
-                object.getLong("newExpiry"));
     }
 }
