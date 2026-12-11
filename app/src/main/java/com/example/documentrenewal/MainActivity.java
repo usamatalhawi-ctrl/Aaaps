@@ -276,6 +276,12 @@ public class MainActivity extends Activity {
         state.pdfButton.setOnClickListener(v -> choosePdf(state));
         form.addView(state.pdfButton, topMargin(8));
 
+        state.openPdfButton = button("فتح المستند",
+                Color.rgb(239, 239, 249), COLOR_MUTED);
+        state.openPdfButton.setEnabled(!state.pdfFileName.isEmpty());
+        state.openPdfButton.setOnClickListener(v -> openDialogPdf(state));
+        form.addView(state.openPdfButton, topMargin(6));
+
         state.issueButton = button("تاريخ الإصدار: " + formatDate(state.issueMillis),
                 Color.rgb(239, 239, 249), COLOR_PRIMARY);
         state.issueButton.setOnClickListener(v -> openDatePicker(state, true));
@@ -287,6 +293,12 @@ public class MainActivity extends Activity {
                 Color.rgb(239, 239, 249), COLOR_PRIMARY);
         state.expiryButton.setOnClickListener(v -> openDatePicker(state, false));
         form.addView(state.expiryButton, topMargin(8));
+
+        if (existing == null) {
+            boolean hasPdf = !state.pdfFileName.isEmpty();
+            state.issueButton.setEnabled(hasPdf);
+            state.expiryButton.setEnabled(hasPdf);
+        }
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(existing == null ? "إضافة مستند" : "تعديل بيانات المستند")
@@ -416,6 +428,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openDialogPdf(DocumentDialogState state) {
+        if (state.pdfFileName.isEmpty()) {
+            Toast.makeText(this, "ارفع المستند أولًا", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            File file = DocumentBackup.safePdfFile(
+                    DocumentBackup.documentsDirectory(this), state.pdfFileName);
+            Uri uri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/pdf");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+        } catch (IOException error) {
+            Log.e(TAG, "تعذر فتح المستند داخل النافذة", error);
+            Toast.makeText(this, "تعذر فتح المستند", Toast.LENGTH_LONG).show();
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(this, "لا يوجد تطبيق لفتح ملفات PDF", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void copyPdf(Uri sourceUri, DocumentDialogState state) {
         String fileName = state.id + "_" + System.nanoTime() + ".pdf";
         try {
@@ -446,6 +480,12 @@ public class MainActivity extends Activity {
             state.pdfFileName = fileName;
             state.pdfChanged = true;
             state.pdfButton.setText("جارٍ قراءة التواريخ...");
+            state.openPdfButton.setEnabled(true);
+            state.openPdfButton.setTextColor(COLOR_PRIMARY);
+            if (state.existing == null) {
+                state.issueButton.setEnabled(true);
+                state.expiryButton.setEnabled(true);
+            }
             Toast.makeText(this, "تم حفظ ملف PDF", Toast.LENGTH_SHORT).show();
             readDatesFromPdf(target, state);
         } catch (IOException error) {
@@ -839,6 +879,7 @@ public class MainActivity extends Activity {
         Button issueButton;
         Button expiryButton;
         Button pdfButton;
+        Button openPdfButton;
         AlertDialog dialog;
 
         DocumentDialogState(long id, RenewalDocument existing, long issueMillis,
