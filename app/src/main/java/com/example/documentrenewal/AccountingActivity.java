@@ -521,7 +521,7 @@ public class AccountingActivity extends Activity {
                 content.addView(card, bottomMargin(8));
             }
             content.addView(summaryCard("إجمالي مدين",
-                    totalDebit, PRIMARY), topMargin(6), bottomMargin(8));
+                    totalDebit, PRIMARY), topMargin(6));
             content.addView(summaryCard("إجمالي دائن",
                     totalCredit, RED), bottomMargin(8));
             content.addView(summaryCard("فرق ميزان المراجعة",
