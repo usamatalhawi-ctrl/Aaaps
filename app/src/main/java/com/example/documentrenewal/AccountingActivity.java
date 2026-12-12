@@ -46,7 +46,7 @@ public class AccountingActivity extends Activity {
     private LinearLayout content;
     private String section = "نظرة عامة";
     private final String[] sections = {
-            "نظرة عامة", "المبيعات", "المشتريات", "المخزون",
+            "نظرة عامة", "شجرة الحسابات", "المبيعات", "المشتريات", "المخزون",
             "الموردون", "قيود اليومية", "كشف عميل", "كشف مورد",
             "ميزان العملاء", "ميزان الموردين", "ميزان المراجعة",
             "الميزانية العمومية", "التقارير"
@@ -178,6 +178,9 @@ public class AccountingActivity extends Activity {
     private void renderSection() {
         content.removeAllViews();
         switch (section) {
+            case "شجرة الحسابات":
+                renderChartOfAccounts();
+                break;
             case "الفواتير":
                 renderInvoices();
                 break;
@@ -374,6 +377,109 @@ public class AccountingActivity extends Activity {
         } catch (JSONException error) {
             content.addView(text("تعذر قراءة الموردين", 14, RED, true));
         }
+    }
+
+    private void renderChartOfAccounts() {
+        content.addView(sectionHeader("شجرة الحسابات", "حساب جديد",
+                () -> showAccountDialog()));
+        try {
+            JSONArray accounts = chartAccounts();
+            if (accounts.length() == 0) {
+                content.addView(emptyState("لا توجد حسابات",
+                        "أضف الحسابات الرئيسية للمنشأة."));
+                return;
+            }
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                LinearLayout card = card();
+                card.addView(text(account.optString("code")
+                                + " • " + account.optString("name"),
+                        16, TEXT, true));
+                card.addView(text("الفئة: " + account.optString("type"),
+                        13, MUTED, false), topMargin(4));
+                card.addView(text("الرصيد الافتتاحي: "
+                                + money(account.optDouble("openingBalance", 0)) + " ر.س",
+                        13, PRIMARY, true), topMargin(4));
+                content.addView(card, bottomMargin(8));
+            }
+        } catch (JSONException error) {
+            content.addView(text("تعذر قراءة شجرة الحسابات", 14, RED, true));
+        }
+    }
+
+    private void showAccountDialog() {
+        LinearLayout form = form();
+        EditText code = input(form, "رمز الحساب");
+        EditText name = input(form, "اسم الحساب");
+        EditText openingBalance = input(form, "الرصيد الافتتاحي (ر.س)");
+        openingBalance.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        Spinner type = spinner(form, new String[]{
+                "أصول", "خصوم", "حقوق ملكية", "إيرادات",
+                "مصروفات", "مصاريف تشغيلية"
+        });
+        AlertDialog dialog = dialog("حساب رئيسي", form, () -> {
+            String accountCode = code.getText().toString().trim();
+            String accountName = name.getText().toString().trim();
+            if (accountCode.isEmpty() || accountName.isEmpty()) {
+                Toast.makeText(this, "أدخل رمز الحساب واسم الحساب",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                JSONArray accounts = chartAccounts();
+                JSONObject account = new JSONObject();
+                account.put("code", accountCode);
+                account.put("name", accountName);
+                account.put("type", type.getSelectedItem().toString());
+                account.put("openingBalance", parseAmount(openingBalance));
+                accounts.put(account);
+                getSharedPreferences("accounting", MODE_PRIVATE).edit()
+                        .putString("chart_accounts", accounts.toString())
+                        .apply();
+                section = "شجرة الحسابات";
+                render();
+            } catch (JSONException error) {
+                Toast.makeText(this, "تعذر حفظ الحساب", Toast.LENGTH_SHORT).show();
+            }
+        });
+        dialog.show();
+    }
+
+    private JSONArray chartAccounts() throws JSONException {
+        String raw = getSharedPreferences("accounting", MODE_PRIVATE)
+                .getString("chart_accounts", null);
+        if (raw == null) {
+            JSONArray accounts = new JSONArray();
+            String[][] defaults = {
+                    {"1000", "النقدية والبنوك", "أصول"},
+                    {"1100", "العملاء", "أصول"},
+                    {"1200", "المخزون", "أصول"},
+                    {"2000", "الموردون", "خصوم"},
+                    {"3000", "رأس المال", "حقوق ملكية"},
+                    {"4000", "المبيعات", "إيرادات"},
+                    {"5000", "المشتريات", "مصروفات"},
+                    {"6000", "المصاريف", "مصروفات"},
+                    {"6100", "الرواتب", "مصاريف تشغيلية"},
+                    {"6200", "الإيجار", "مصاريف تشغيلية"},
+                    {"6300", "الكهرباء والماء", "مصاريف تشغيلية"},
+                    {"6400", "مصروفات تشغيلية", "مصاريف تشغيلية"}
+            };
+            for (String[] values : defaults) {
+                JSONObject account = new JSONObject();
+                account.put("code", values[0]);
+                account.put("name", values[1]);
+                account.put("type", values[2]);
+                account.put("openingBalance", 0);
+                accounts.put(account);
+            }
+            getSharedPreferences("accounting", MODE_PRIVATE).edit()
+                    .putString("chart_accounts", accounts.toString())
+                    .apply();
+            return accounts;
+        }
+        return new JSONArray(raw);
     }
 
     private void renderReports() {
