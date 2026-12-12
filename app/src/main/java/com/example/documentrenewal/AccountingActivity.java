@@ -27,6 +27,7 @@ import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Locale;
 
@@ -47,7 +48,7 @@ public class AccountingActivity extends Activity {
     private String section = "شجرة الحسابات";
     private int renderGeneration;
     private final String[] sections = {
-            "شجرة الحسابات", "قيود اليومية", "كشف حساب", "العملاء",
+            "شجرة الحسابات", "قيود اليومية", "كشف حساب",
             "الموردون", "المبيعات", "المشتريات", "المخزون",
             "التحويلات", "المصاريف", "التصنيع", "كشف عميل", "كشف مورد",
             "ميزان العملاء", "ميزان الموردين", "ميزان المراجعة",
@@ -210,9 +211,6 @@ public class AccountingActivity extends Activity {
             case "كشف حساب":
                 renderAccountStatement();
                 break;
-            case "العملاء":
-                renderCustomers();
-                break;
             case "كشف عميل":
                 renderCustomerStatement();
                 break;
@@ -373,8 +371,14 @@ public class AccountingActivity extends Activity {
     private void renderChartOfAccounts() {
         sectionHeader("شجرة الحسابات", "حساب جديد",
                 () -> showAccountDialog());
-        content.addView(actionButton("قيد يومية جديد",
-                () -> showJournalEntryDialog()), bottomMargin(8));
+        LinearLayout chartActions = row();
+        chartActions.addView(actionButton("قيد يومية جديد",
+                () -> showJournalEntryDialog()));
+        chartActions.addView(actionButton("عميل جديد",
+                () -> showCustomerDialog()));
+        chartActions.addView(actionButton("مورد جديد",
+                () -> showSupplierDialog()));
+        content.addView(chartActions, bottomMargin(10));
         try {
             JSONArray accounts = chartAccounts();
             if (accounts.length() == 0) {
@@ -398,6 +402,34 @@ public class AccountingActivity extends Activity {
                                 + " ر.س",
                         14, GREEN, true), topMargin(4));
                 content.addView(card, bottomMargin(8));
+            }
+            JSONArray customers = store.customers();
+            if (customers.length() > 0) {
+                content.addView(text("العملاء المشفرون", 16, PRIMARY, true),
+                        topMargin(8));
+                for (int i = 0; i < customers.length(); i++) {
+                    JSONObject customer = customers.getJSONObject(i);
+                    LinearLayout card = card();
+                    card.addView(text(customer.optString("code") + " • "
+                            + customer.optString("name"), 15, TEXT, true));
+                    card.addView(text("عميل | يُستخدم في قيود اليومية والمبيعات",
+                            12, MUTED, false), topMargin(4));
+                    content.addView(card, bottomMargin(6));
+                }
+            }
+            JSONArray suppliers = store.suppliers();
+            if (suppliers.length() > 0) {
+                content.addView(text("الموردون المشفرون", 16, PRIMARY, true),
+                        topMargin(8));
+                for (int i = 0; i < suppliers.length(); i++) {
+                    JSONObject supplier = suppliers.getJSONObject(i);
+                    LinearLayout card = card();
+                    card.addView(text(supplier.optString("code") + " • "
+                            + supplier.optString("name"), 15, TEXT, true));
+                    card.addView(text("مورد | يُستخدم في قيود اليومية والمشتريات",
+                            12, MUTED, false), topMargin(4));
+                    content.addView(card, bottomMargin(6));
+                }
             }
         } catch (JSONException error) {
             content.addView(text("تعذر قراءة شجرة الحسابات", 14, RED, true));
@@ -520,6 +552,49 @@ public class AccountingActivity extends Activity {
         return options;
     }
 
+    private ArrayList<JSONObject> journalPartyOptions() throws JSONException {
+        ArrayList<JSONObject> options = new ArrayList<>();
+        JSONObject none = new JSONObject();
+        none.put("label", "بدون طرف");
+        none.put("name", "");
+        none.put("type", "");
+        options.add(none);
+
+        JSONArray customers = store.customers();
+        for (int i = 0; i < customers.length(); i++) {
+            JSONObject customer = customers.getJSONObject(i);
+            JSONObject party = new JSONObject();
+            party.put("label", "عميل | " + customer.optString("code")
+                    + " • " + customer.optString("name"));
+            party.put("name", customer.optString("name"));
+            party.put("type", "عميل");
+            options.add(party);
+        }
+
+        JSONArray suppliers = store.suppliers();
+        for (int i = 0; i < suppliers.length(); i++) {
+            JSONObject supplier = suppliers.getJSONObject(i);
+            JSONObject party = new JSONObject();
+            party.put("label", "مورد | " + supplier.optString("code")
+                    + " • " + supplier.optString("name"));
+            party.put("name", supplier.optString("name"));
+            party.put("type", "مورد");
+            options.add(party);
+        }
+
+        JSONArray accounts = chartAccounts();
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject account = accounts.getJSONObject(i);
+            JSONObject party = new JSONObject();
+            party.put("label", "حساب | " + account.optString("code")
+                    + " • " + account.optString("name"));
+            party.put("name", account.optString("name"));
+            party.put("type", "حساب");
+            options.add(party);
+        }
+        return options;
+    }
+
     private JSONObject selectedParty(JSONArray parties, Spinner spinner)
             throws JSONException {
         int index = spinner.getSelectedItemPosition();
@@ -588,7 +663,7 @@ public class AccountingActivity extends Activity {
                 customer.put("phone", phone.getText().toString().trim());
                 customer.put("createdAt", System.currentTimeMillis());
                 store.addCustomer(customer);
-                section = "العملاء";
+                section = "شجرة الحسابات";
                 render();
             } catch (JSONException error) {
                 Toast.makeText(this, "تعذر حفظ العميل", Toast.LENGTH_SHORT).show();
@@ -723,6 +798,14 @@ public class AccountingActivity extends Activity {
         if (accounts.length() > 1) {
             creditAccount.setSelection(1);
         }
+        ArrayList<JSONObject> journalParties = journalPartyOptions();
+        String[] journalPartyLabels = new String[journalParties.size()];
+        for (int i = 0; i < journalParties.size(); i++) {
+            journalPartyLabels[i] = journalParties.get(i).optString("label");
+        }
+        form.addView(text("الطرف المرتبط بالقيد (اختياري)", 13, MUTED, true),
+                topMargin(10));
+        Spinner journalParty = spinner(form, journalPartyLabels);
         EditText amount = input(form, "المبلغ (ر.س)");
         amount.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -755,8 +838,12 @@ public class AccountingActivity extends Activity {
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
+                JSONObject selectedParty = journalParties.get(
+                        journalParty.getSelectedItemPosition());
                 store.addJournalEntry(date[0], referenceValue, descriptionValue,
-                        "", "", debit.optString("code"), credit.optString("code"), value);
+                        selectedParty.optString("name"),
+                        selectedParty.optString("type"),
+                        debit.optString("code"), credit.optString("code"), value);
                 section = "قيود اليومية";
                 render();
             } catch (Exception error) {
