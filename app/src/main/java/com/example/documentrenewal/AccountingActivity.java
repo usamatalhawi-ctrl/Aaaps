@@ -32,6 +32,9 @@ import java.util.Locale;
 
 public class AccountingActivity extends Activity {
     private static final int REQUEST_ACCOUNTING_PDF = 45;
+    private static final String COMPANY_PREFS = "company_settings";
+    private static final String COMPANY_NAME_KEY = "company_name";
+    private static final String COMPANY_TYPE_KEY = "company_type";
     private static final int PRIMARY = Color.rgb(38, 99, 169);
     private static final int GREEN = Color.rgb(38, 139, 99);
     private static final int RED = Color.rgb(180, 67, 67);
@@ -69,6 +72,18 @@ public class AccountingActivity extends Activity {
         TextView currency = text("الريال السعودي • SAR", 13, MUTED, false);
         header.addView(title);
         header.addView(currency);
+        LinearLayout companyRow = new LinearLayout(this);
+        companyRow.setOrientation(LinearLayout.HORIZONTAL);
+        companyRow.setGravity(Gravity.CENTER_VERTICAL);
+        companyRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        TextView company = text(currentCompanyName() + " • " + currentCompanyType(),
+                15, PRIMARY, true);
+        companyRow.addView(company,
+                new LinearLayout.LayoutParams(0, -2, 1));
+        Button editCompany = button("تعديل اسم الشركة", PRIMARY, Color.WHITE);
+        editCompany.setOnClickListener(v -> showCompanyNameDialog());
+        companyRow.addView(editCompany);
+        header.addView(companyRow, topMargin(8));
         root.addView(header);
 
         ScrollView navScroll = new ScrollView(this);
@@ -92,6 +107,57 @@ public class AccountingActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         renderSection();
+    }
+
+    private String currentCompanyName() {
+        String name = getSharedPreferences(COMPANY_PREFS, MODE_PRIVATE)
+                .getString(COMPANY_NAME_KEY, "اسم الشركة");
+        return name == null || name.trim().isEmpty() ? "اسم الشركة" : name.trim();
+    }
+
+    private void showCompanyNameDialog() {
+        LinearLayout form = form();
+        EditText name = input(form, "اسم الشركة");
+        name.setText(currentCompanyName());
+        Spinner type = spinner(form, new String[]{
+                "شركة ذات مسؤولية محدودة",
+                "مؤسسة فردية",
+                "شركة مساهمة",
+                "شركة تضامن",
+                "غير محدد"
+        });
+        selectSpinnerValue(type, currentCompanyType());
+        AlertDialog dialog = dialog("إعداد اسم الشركة", form, () -> {
+            String value = name.getText().toString().trim();
+            if (value.isEmpty()) {
+                Toast.makeText(this, "أدخل اسم الشركة", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            getSharedPreferences(COMPANY_PREFS, MODE_PRIVATE).edit()
+                    .putString(COMPANY_NAME_KEY, value)
+                    .putString(COMPANY_TYPE_KEY,
+                            type.getSelectedItem().toString())
+                    .apply();
+            render();
+        });
+        dialog.show();
+    }
+
+    private String currentCompanyType() {
+        String type = getSharedPreferences(COMPANY_PREFS, MODE_PRIVATE)
+                .getString(COMPANY_TYPE_KEY, "شركة ذات مسؤولية محدودة");
+        return type == null || type.trim().isEmpty()
+                ? "شركة ذات مسؤولية محدودة" : type.trim();
+    }
+
+    private void selectSpinnerValue(Spinner spinner, String value) {
+        for (int i = 0; i < spinner.getCount(); i++) {
+            if (value.equals(spinner.getItemAtPosition(i).toString())) {
+                spinner.setSelection(i);
+                return;
+            }
+        }
+        spinner.setSelection(0);
     }
 
     private Button navButton(String name) {
@@ -862,7 +928,8 @@ public class AccountingActivity extends Activity {
                 throw new IOException("تعذر فتح مكان حفظ التقرير");
             }
             try (OutputStream stream = output) {
-                AccountingPdfReport.write(stream, store);
+                AccountingPdfReport.write(stream, store,
+                        currentCompanyName() + " • " + currentCompanyType());
             }
             Toast.makeText(this, "تم إنشاء تقرير PDF المحاسبي",
                     Toast.LENGTH_LONG).show();

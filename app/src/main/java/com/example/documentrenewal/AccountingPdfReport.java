@@ -23,7 +23,7 @@ final class AccountingPdfReport {
     private AccountingPdfReport() {
     }
 
-    static void write(OutputStream output, AccountingStore store)
+    static void write(OutputStream output, AccountingStore store, String companyName)
             throws IOException, JSONException {
         ArrayList<String> lines = makeLines(store);
         PdfDocument pdf = new PdfDocument();
@@ -39,12 +39,14 @@ final class AccountingPdfReport {
         Canvas canvas = page.getCanvas();
         paint.setTextSize(20);
         paint.setFakeBoldText(true);
-        canvas.drawText("التقارير المحاسبية", 555, 48, paint);
+        canvas.drawText(companyName, 555, 48, paint);
+        paint.setTextSize(16);
+        canvas.drawText("التقارير المحاسبية", 555, 74, paint);
         paint.setTextSize(11);
         paint.setFakeBoldText(false);
         canvas.drawText("تاريخ التقرير: "
                         + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()),
-                555, 72, paint);
+                555, 96, paint);
 
         float y = 110;
         paint.setTextSize(14);
