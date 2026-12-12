@@ -58,14 +58,18 @@ public class AccountingActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        store = new AccountingStore(this);
         try {
+            store = new AccountingStore(this);
             store.migrateLegacySupplierBalances();
-        } catch (JSONException error) {
-            Toast.makeText(this, "تعذر ترحيل الأرصدة القديمة للموردين",
-                    Toast.LENGTH_LONG).show();
+            render();
+        } catch (Exception error) {
+            TextView failure = new TextView(this);
+            failure.setText("تعذر تشغيل التطبيق. أعد التثبيت بعد حذف النسخة القديمة.");
+            failure.setTextSize(18);
+            failure.setGravity(Gravity.CENTER);
+            failure.setPadding(dp(24), dp(24), dp(24), dp(24));
+            setContentView(failure);
         }
-        render();
     }
 
     private void render() {
@@ -252,8 +256,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderInvoices() {
-        content.addView(sectionHeader("الفواتير", "فاتورة جديدة",
-                () -> showInvoiceDialog()));
+        sectionHeader("الفواتير", "فاتورة جديدة",
+                () -> showInvoiceDialog());
         try {
             JSONArray items = store.invoices();
             if (items.length() == 0) {
@@ -280,8 +284,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderPurchases() {
-        content.addView(sectionHeader("المشتريات", "فاتورة شراء",
-                () -> showPurchaseDialog()));
+        sectionHeader("المشتريات", "فاتورة شراء",
+                () -> showPurchaseDialog());
         try {
             JSONArray items = store.purchases();
             if (items.length() == 0) {
@@ -308,8 +312,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderInventory() {
-        content.addView(sectionHeader("المخزون", "صنف جديد",
-                () -> showInventoryDialog()));
+        sectionHeader("المخزون", "صنف جديد",
+                () -> showInventoryDialog());
         try {
             JSONArray items = store.inventory();
             if (items.length() == 0) {
@@ -337,8 +341,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderSuppliers() {
-        content.addView(sectionHeader("الموردون", "مورد جديد",
-                () -> showSupplierDialog()));
+        sectionHeader("الموردون", "مورد جديد",
+                () -> showSupplierDialog());
         try {
             JSONArray items = store.suppliers();
             if (items.length() == 0) {
@@ -367,8 +371,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderChartOfAccounts() {
-        content.addView(sectionHeader("شجرة الحسابات", "حساب جديد",
-                () -> showAccountDialog()));
+        sectionHeader("شجرة الحسابات", "حساب جديد",
+                () -> showAccountDialog());
         content.addView(actionButton("قيد يومية جديد",
                 () -> showJournalEntryDialog()), bottomMargin(8));
         try {
@@ -526,8 +530,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderCustomers() {
-        content.addView(sectionHeader("العملاء", "عميل جديد",
-                () -> showCustomerDialog()));
+        sectionHeader("العملاء", "عميل جديد",
+                () -> showCustomerDialog());
         try {
             JSONArray customers = store.customers();
             if (customers.length() == 0) {
@@ -649,8 +653,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderJournal() {
-        content.addView(sectionHeader("قيود اليومية", "قيد يومية جديد",
-                () -> showJournalEntryDialog()));
+        sectionHeader("قيود اليومية", "قيد يومية جديد",
+                () -> showJournalEntryDialog());
         try {
             JSONArray entries = store.journal();
             if (entries.length() == 0) {
@@ -1009,11 +1013,11 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderBalanceSheet() {
-        content.addView(sectionHeader("الميزانية العمومية", "شجرة الحسابات",
+        sectionHeader("الميزانية العمومية", "شجرة الحسابات",
                 () -> {
                     section = "شجرة الحسابات";
                     render();
-                }));
+                });
         try {
             double assets = 0;
             double liabilities = 0;
@@ -1411,8 +1415,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderTransfers() {
-        content.addView(sectionHeader("التحويلات", "تحويل جديد",
-                () -> showTransferDialog()));
+        sectionHeader("التحويلات", "تحويل جديد",
+                () -> showTransferDialog());
         try {
             JSONArray items = store.transfers();
             if (items.length() == 0) {
@@ -1441,8 +1445,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderExpenses() {
-        content.addView(sectionHeader("المصاريف", "مصروف جديد",
-                () -> showExpenseDialog()));
+        sectionHeader("المصاريف", "مصروف جديد",
+                () -> showExpenseDialog());
         try {
             JSONArray items = store.expenses();
             if (items.length() == 0) {
@@ -1467,8 +1471,8 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderProduction() {
-        content.addView(sectionHeader("تكلفة التصنيع", "دفعة تصنيع",
-                () -> showProductionDialog()));
+        sectionHeader("تكلفة التصنيع", "دفعة تصنيع",
+                () -> showProductionDialog());
         try {
             JSONArray items = store.production();
             if (items.length() == 0) {
