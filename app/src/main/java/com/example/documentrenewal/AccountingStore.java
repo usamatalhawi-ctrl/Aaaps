@@ -8,6 +8,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 
 final class AccountingStore {
     private static final String PREFS = "accounting";
@@ -25,17 +27,9 @@ final class AccountingStore {
     private static final String KEY_OPENING_EQUITY = "opening_equity";
     private static final String KEY_JOURNAL = "journal";
     private final SharedPreferences prefs;
-    private final AccountingLedgerDb ledger;
 
     AccountingStore(Context context) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        ledger = new AccountingLedgerDb(context);
-        try {
-            migrateLegacyJournal();
-        } catch (JSONException error) {
-            throw new IllegalStateException("Could not migrate the accounting journal.",
-                    error);
-        }
     }
 
     JSONArray invoices() throws JSONException {
@@ -215,39 +209,51 @@ final class AccountingStore {
     }
 
     JSONArray journal() throws JSONException {
-        return ledger.allLines();
+        JSONArray list = new JSONArray(prefs.getString(KEY_JOURNAL, "[]"));
+        boolean changed = false;
+        JSONArray accounts = chartAccounts();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject line = list.getJSONObject(i);
+            if (line.optString("accountCode").isEmpty()) {
+                JSONObject account = findAccount(accounts, line.optString("account"));
+                if (account != null) {
+                    line.put("accountCode", account.optString("code"));
+                    changed = true;
+                }
+            }
+            if (line.optString("partyCode").isEmpty()) {
+                String code = partyCode(line.optString("partyType"),
+                        line.optString("party"));
+                if (!code.isEmpty()) {
+                    line.put("partyCode", code);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            put(KEY_JOURNAL, list);
+        }
+        return list;
     }
 
     ArrayList<JSONObject> journalLines() throws JSONException {
-        return ledger.sortedLines();
-    }
-
-    private void migrateLegacyJournal() throws JSONException {
-        if (ledger.legacyMigrationComplete()) {
-            return;
+        JSONArray entries = journal();
+        ArrayList<JSONObject> lines = new ArrayList<>();
+        for (int i = 0; i < entries.length(); i++) {
+            lines.add(entries.getJSONObject(i));
         }
-        JSONArray oldLines = new JSONArray(prefs.getString(KEY_JOURNAL, "[]"));
-        JSONArray accounts = chartAccounts();
-        JSONArray migratedLines = new JSONArray();
-        for (int i = 0; i < oldLines.length(); i++) {
-            JSONObject line = oldLines.getJSONObject(i);
-            if (line.optString("accountCode").isEmpty()) {
-                JSONObject account = findAccount(accounts, line.optString("account"));
-                line.put("accountCode", account == null
-                        ? "LEGACY:" + line.optString("account")
-                        : account.optString("code"));
+        Collections.sort(lines, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject left, JSONObject right) {
+                int dateOrder = left.optString("date").compareTo(right.optString("date"));
+                if (dateOrder != 0) {
+                    return dateOrder;
+                }
+                return Long.compare(left.optLong("createdAt", 0),
+                        right.optLong("createdAt", 0));
             }
-            if (line.optString("partyCode").isEmpty()) {
-                line.put("partyCode", partyCode(line.optString("partyType"),
-                        line.optString("party")));
-            }
-            if (line.optString("entryId").isEmpty()) {
-                line.put("entryId", "LEGACY-" + i + "-"
-                        + line.optLong("createdAt", 0));
-            }
-            migratedLines.put(line);
-        }
-        ledger.migrateLegacy(migratedLines);
+        });
+        return lines;
     }
 
     void addJournalEntry(String date, String reference, String description,
@@ -278,7 +284,10 @@ final class AccountingStore {
                 partyType, partyCode, debit, amount, 0, entryId, now);
         JSONObject creditLine = journalLine(date, reference, description, party,
                 partyType, partyCode, credit, 0, amount, entryId, now);
-        ledger.addPair(debitLine, creditLine);
+        JSONArray list = journal();
+        list.put(debitLine);
+        list.put(creditLine);
+        put(KEY_JOURNAL, list);
     }
 
     private JSONObject journalLine(String date, String reference,
@@ -303,17 +312,37 @@ final class AccountingStore {
     }
 
     double accountBalance(String accountCode) throws JSONException {
-        return openingBalance(accountCode) + ledger.accountMovementBalance(accountCode);
+        double balance = openingBalance(accountCode);
+        JSONArray list = journal();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject line = list.getJSONObject(i);
+            if (accountCode.equals(line.optString("accountCode"))) {
+                balance += line.optDouble("debit", 0)
+                        - line.optDouble("credit", 0);
+            }
+        }
+        return balance;
     }
 
     double partyBalance(String partyType, String partyCodeOrName) throws JSONException {
+        double balance = 0;
+        JSONArray list = journal();
         String controlAccountName = "مورد".equals(partyType) ? "الموردون" : "العملاء";
         JSONObject controlAccount = findAccount(chartAccounts(), controlAccountName);
-        if (controlAccount == null) {
-            return 0;
+        String controlCode = controlAccount == null ? "" : controlAccount.optString("code");
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject line = list.getJSONObject(i);
+            boolean sameParty = partyCodeOrName.equals(line.optString("partyCode"))
+                    || partyCodeOrName.equals(line.optString("party"));
+            boolean sameAccount = controlCode.isEmpty()
+                    || controlCode.equals(line.optString("accountCode"));
+            if (partyType.equals(line.optString("partyType"))
+                    && sameParty && sameAccount) {
+                balance += line.optDouble("debit", 0)
+                        - line.optDouble("credit", 0);
+            }
         }
-        return ledger.partyMovementBalance(partyType,
-                controlAccount.optString("code"), partyCodeOrName);
+        return balance;
     }
 
     double openingBalance(String accountCode) throws JSONException {
@@ -421,7 +450,7 @@ final class AccountingStore {
             }
             double openingBalance = Math.max(0, oldBalance - unpaidPurchases);
             String reference = "OPEN-" + code;
-            if (openingBalance > 0 && !ledger.hasReference(reference)) {
+            if (openingBalance > 0 && !hasReference(journal(), reference)) {
                 addJournalEntry(date, reference, "الرصيد الافتتاحي للمورد " + name,
                         name, "مورد", "رأس المال", "الموردون", openingBalance);
             }
@@ -432,6 +461,16 @@ final class AccountingStore {
         if (changed) {
             put(KEY_SUPPLIERS, list);
         }
+    }
+
+    private boolean hasReference(JSONArray journal, String reference)
+            throws JSONException {
+        for (int i = 0; i < journal.length(); i++) {
+            if (reference.equals(journal.getJSONObject(i).optString("reference"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void saveInventory(JSONArray items) {
