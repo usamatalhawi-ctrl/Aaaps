@@ -76,16 +76,41 @@ final class AccountingPdfReport {
         double sales = store.sumInvoices();
         double paidSales = store.sumPaidInvoices();
         double purchases = store.sumPurchases();
-        double unpaidPurchases = store.sumUnpaidPurchases();
         double expenses = store.sumExpenses();
         double inventory = store.inventoryValue();
-        double cash = store.sumTransfersIn() - store.sumTransfersOut() + paidSales;
         double receivables = sales - paidSales;
-        double liabilities = unpaidPurchases + store.supplierBalances()
-                + store.openingLiabilities();
-        double profit = paidSales - purchases - expenses;
-        double assets = store.openingAssets() + cash + receivables + inventory;
-        double equity = store.openingEquity() + profit;
+        double assets = 0;
+        double liabilities = 0;
+        double equity = 0;
+        double revenue = 0;
+        double ledgerExpenses = 0;
+        JSONArray accounts = store.chartAccounts();
+        lines.add("ميزان الحسابات");
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject account = accounts.getJSONObject(i);
+            String code = account.optString("code");
+            String type = account.optString("type");
+            double balance = store.accountBalance(code);
+            if ("أصول".equals(type)) {
+                assets += balance;
+            } else if ("خصوم".equals(type)) {
+                liabilities -= balance;
+            } else if ("حقوق ملكية".equals(type)) {
+                equity -= balance;
+            } else if ("إيرادات".equals(type)) {
+                revenue -= balance;
+            } else if ("مصروفات".equals(type)
+                    || "مصاريف تشغيلية".equals(type)) {
+                ledgerExpenses += balance;
+            }
+            if (Math.abs(balance) >= 0.005) {
+                lines.add(code + " | " + account.optString("name")
+                        + " | " + (balance > 0 ? "مدين " : "دائن ")
+                        + money(Math.abs(balance)) + " ر.س");
+            }
+        }
+        double profit = revenue - ledgerExpenses;
+        equity += profit;
 
         lines.add("ملخص التقرير");
         lines.add("إجمالي المبيعات: " + money(sales) + " ر.س");
@@ -94,7 +119,7 @@ final class AccountingPdfReport {
         lines.add("إجمالي المشتريات: " + money(purchases) + " ر.س");
         lines.add("ذمم الموردين: " + money(liabilities) + " ر.س");
         lines.add("قيمة المخزون: " + money(inventory) + " ر.س");
-        lines.add("إجمالي المصاريف: " + money(expenses) + " ر.س");
+        lines.add("إجمالي المصاريف المسجلة: " + money(expenses) + " ر.س");
         lines.add("الربح التقديري: " + money(profit) + " ر.س");
         lines.add("");
         lines.add("الميزانية العمومية");
@@ -112,7 +137,8 @@ final class AccountingPdfReport {
         for (int i = 0; i < invoices.length(); i++) {
             JSONObject item = invoices.getJSONObject(i);
             lines.add("فاتورة " + item.optInt("number")
-                    + " | " + item.optString("party")
+                    + " | " + item.optString("partyCode")
+                    + " " + item.optString("party")
                     + " | " + money(item.optDouble("amount", 0))
                     + " ر.س | " + item.optString("date")
                     + " | " + item.optString("status"));
@@ -126,7 +152,8 @@ final class AccountingPdfReport {
         for (int i = 0; i < purchasesList.length(); i++) {
             JSONObject item = purchasesList.getJSONObject(i);
             lines.add("شراء " + item.optInt("number")
-                    + " | " + item.optString("supplier")
+                    + " | " + item.optString("supplierCode")
+                    + " " + item.optString("supplier")
                     + " | " + money(item.optDouble("amount", 0))
                     + " ر.س | " + item.optString("status"));
         }
@@ -144,16 +171,39 @@ final class AccountingPdfReport {
         }
         lines.add("");
         lines.add("قيود اليومية");
-        JSONArray journal = store.journal();
-        if (journal.length() == 0) {
+        ArrayList<JSONObject> journal = store.journalLines();
+        if (journal.isEmpty()) {
             lines.add("لا توجد قيود.");
         }
-        for (int i = 0; i < journal.length(); i++) {
-            JSONObject line = journal.getJSONObject(i);
+        for (JSONObject line : journal) {
             lines.add(line.optString("date")
-                    + " | " + line.optString("account")
+                    + " | " + line.optString("accountCode")
+                    + " " + line.optString("account")
                     + " | مدين " + money(line.optDouble("debit", 0))
                     + " | دائن " + money(line.optDouble("credit", 0)));
+        }
+        lines.add("");
+        lines.add("كشوف حساب الأستاذ");
+        for (int accountIndex = 0; accountIndex < accounts.length(); accountIndex++) {
+            JSONObject account = accounts.getJSONObject(accountIndex);
+            String code = account.optString("code");
+            double running = store.openingBalance(code);
+            lines.add(code + " • " + account.optString("name")
+                    + " | رصيد افتتاحي " + money(running));
+            for (JSONObject line : journal) {
+                if (!code.equals(line.optString("accountCode"))) {
+                    continue;
+                }
+                double debit = line.optDouble("debit", 0);
+                double credit = line.optDouble("credit", 0);
+                running += debit - credit;
+                lines.add(line.optString("date") + " | "
+                        + line.optString("reference") + " | "
+                        + line.optString("description") + " | مدين "
+                        + money(debit) + " | دائن " + money(credit)
+                        + " | رصيد " + money(running));
+            }
+            lines.add("رصيد ختامي " + money(running));
         }
         return lines;
     }

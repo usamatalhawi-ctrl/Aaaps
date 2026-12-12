@@ -44,22 +44,32 @@ public class AccountingActivity extends Activity {
 
     private AccountingStore store;
     private LinearLayout content;
-    private String section = "نظرة عامة";
+    private String section = "شجرة الحسابات";
+    private int renderGeneration;
     private final String[] sections = {
-            "نظرة عامة", "شجرة الحسابات", "المبيعات", "المشتريات", "المخزون",
-            "الموردون", "قيود اليومية", "كشف عميل", "كشف مورد",
+            "شجرة الحسابات", "قيود اليومية", "كشف حساب", "العملاء",
+            "الموردون", "المبيعات", "المشتريات", "المخزون",
+            "التحويلات", "المصاريف", "التصنيع", "كشف عميل", "كشف مورد",
             "ميزان العملاء", "ميزان الموردين", "ميزان المراجعة",
             "الميزانية العمومية", "التقارير"
     };
+    private String selectedAccountCode = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new AccountingStore(this);
+        try {
+            store.migrateLegacySupplierBalances();
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر ترحيل الأرصدة القديمة للموردين",
+                    Toast.LENGTH_LONG).show();
+        }
         render();
     }
 
     private void render() {
+        renderGeneration++;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BACKGROUND);
@@ -193,6 +203,12 @@ public class AccountingActivity extends Activity {
             case "قيود اليومية":
                 renderJournal();
                 break;
+            case "كشف حساب":
+                renderAccountStatement();
+                break;
+            case "العملاء":
+                renderCustomers();
+                break;
             case "كشف عميل":
                 renderCustomerStatement();
                 break;
@@ -230,35 +246,8 @@ public class AccountingActivity extends Activity {
                 renderProduction();
                 break;
             default:
-                renderOverview();
-        }
-    }
-
-    private void renderOverview() {
-        content.addView(text("ملخص الحسابات", 18, TEXT, true), bottomMargin(8));
-        try {
-            double sales = store.sumInvoices();
-            double paid = store.sumPaidInvoices();
-            double expenses = store.sumExpenses();
-            double production = store.sumProduction();
-            double incoming = store.sumTransfersIn();
-            double outgoing = store.sumTransfersOut();
-            double receivable = sales - paid;
-            content.addView(summaryCard("إجمالي الفواتير", sales, PRIMARY));
-            content.addView(summaryCard("المبالغ المحصلة", paid, GREEN), topMargin(8));
-            content.addView(summaryCard("الذمم المستحقة", receivable, RED), topMargin(8));
-            content.addView(summaryCard("المصاريف", expenses, RED), topMargin(8));
-            content.addView(summaryCard("تكلفة التصنيع", production, PRIMARY), topMargin(8));
-            content.addView(summaryCard("صافي التحويلات",
-                    incoming - outgoing, incoming >= outgoing ? GREEN : RED), topMargin(8));
-
-            LinearLayout actions = row();
-            actions.addView(actionButton("فاتورة جديدة", () -> showInvoiceDialog()));
-            actions.addView(actionButton("تحويل", () -> showTransferDialog()));
-            actions.addView(actionButton("مصروف", () -> showExpenseDialog()));
-            content.addView(actions, topMargin(14));
-        } catch (JSONException error) {
-            content.addView(text("تعذر قراءة بيانات المحاسبة", 15, RED, true));
+                section = "شجرة الحسابات";
+                renderChartOfAccounts();
         }
     }
 
@@ -276,7 +265,8 @@ public class AccountingActivity extends Activity {
                 LinearLayout card = card();
                 card.addView(text("فاتورة رقم " + item.optInt("number"),
                         13, MUTED, true));
-                card.addView(text(item.optString("party"), 17, TEXT, true), topMargin(4));
+                card.addView(text(item.optString("partyCode") + " • "
+                        + item.optString("party"), 17, TEXT, true), topMargin(4));
                 card.addView(text(money(item.optDouble("amount")) + " ر.س",
                         16, PRIMARY, true), topMargin(4));
                 card.addView(text("التاريخ: " + item.optString("date")
@@ -303,7 +293,8 @@ public class AccountingActivity extends Activity {
                 LinearLayout card = card();
                 card.addView(text("شراء رقم " + item.optInt("number"),
                         13, MUTED, true));
-                card.addView(text(item.optString("supplier"), 16, TEXT, true), topMargin(4));
+                card.addView(text(item.optString("supplierCode") + " • "
+                        + item.optString("supplier"), 16, TEXT, true), topMargin(4));
                 card.addView(text(money(item.optDouble("amount")) + " ر.س",
                         16, RED, true), topMargin(4));
                 card.addView(text(item.optString("date") + " • "
@@ -358,11 +349,12 @@ public class AccountingActivity extends Activity {
             for (int i = items.length() - 1; i >= 0; i--) {
                 JSONObject item = items.getJSONObject(i);
                 LinearLayout card = card();
-                card.addView(text("مورد رقم " + item.optInt("number"),
-                        13, MUTED, true));
-                card.addView(text(item.optString("name"), 16, TEXT, true), topMargin(4));
+                card.addView(text(item.optString("code") + " • "
+                        + item.optString("name"), 16, TEXT, true));
+                double balance = item.optDouble("balance", 0)
+                        - store.partyBalance("مورد", item.optString("code"));
                 card.addView(text("الرصيد المستحق: "
-                                + money(item.optDouble("balance")) + " ر.س",
+                                + money(balance) + " ر.س",
                         15, RED, true), topMargin(4));
                 card.addView(text("الهاتف: " + item.optString("phone")
                                 + " • " + item.optString("note"),
@@ -377,6 +369,8 @@ public class AccountingActivity extends Activity {
     private void renderChartOfAccounts() {
         content.addView(sectionHeader("شجرة الحسابات", "حساب جديد",
                 () -> showAccountDialog()));
+        content.addView(actionButton("قيد يومية جديد",
+                () -> showJournalEntryDialog()), bottomMargin(8));
         try {
             JSONArray accounts = chartAccounts();
             if (accounts.length() == 0) {
@@ -395,6 +389,10 @@ public class AccountingActivity extends Activity {
                 card.addView(text("الرصيد الافتتاحي: "
                                 + money(account.optDouble("openingBalance", 0)) + " ر.س",
                         13, PRIMARY, true), topMargin(4));
+                card.addView(text("الرصيد الحالي: "
+                                + money(store.accountBalance(account.optString("code")))
+                                + " ر.س",
+                        14, GREEN, true), topMargin(4));
                 content.addView(card, bottomMargin(8));
             }
         } catch (JSONException error) {
@@ -405,6 +403,11 @@ public class AccountingActivity extends Activity {
     private void showAccountDialog() {
         LinearLayout form = form();
         EditText code = input(form, "رمز الحساب");
+        try {
+            code.setText(nextAccountCode(chartAccounts()));
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر إنشاء رمز الحساب", Toast.LENGTH_SHORT).show();
+        }
         EditText name = input(form, "اسم الحساب");
         EditText openingBalance = input(form, "الرصيد الافتتاحي (ر.س)");
         openingBalance.setInputType(InputType.TYPE_CLASS_NUMBER
@@ -424,18 +427,32 @@ public class AccountingActivity extends Activity {
             }
             try {
                 JSONArray accounts = chartAccounts();
+                for (int i = 0; i < accounts.length(); i++) {
+                    JSONObject existing = accounts.getJSONObject(i);
+                    if (accountCode.equals(existing.optString("code"))
+                            || accountName.equalsIgnoreCase(
+                            existing.optString("name").trim())) {
+                        Toast.makeText(this, "رمز الحساب أو اسمه مستخدم بالفعل",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                double opening = parseAmount(openingBalance);
+                if (!isNonNegativeFinite(opening)) {
+                    Toast.makeText(this, "الرصيد الافتتاحي لا يمكن أن يكون سالبًا",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 JSONObject account = new JSONObject();
                 account.put("code", accountCode);
                 account.put("name", accountName);
                 account.put("type", type.getSelectedItem().toString());
-                account.put("openingBalance", parseAmount(openingBalance));
+                account.put("openingBalance", opening);
                 accounts.put(account);
-                getSharedPreferences("accounting", MODE_PRIVATE).edit()
-                        .putString("chart_accounts", accounts.toString())
-                        .apply();
+                store.saveChartAccounts(accounts);
                 section = "شجرة الحسابات";
                 render();
-            } catch (JSONException error) {
+            } catch (Exception error) {
                 Toast.makeText(this, "تعذر حفظ الحساب", Toast.LENGTH_SHORT).show();
             }
         });
@@ -443,38 +460,137 @@ public class AccountingActivity extends Activity {
     }
 
     private JSONArray chartAccounts() throws JSONException {
-        String raw = getSharedPreferences("accounting", MODE_PRIVATE)
-                .getString("chart_accounts", null);
-        if (raw == null) {
-            JSONArray accounts = new JSONArray();
-            String[][] defaults = {
-                    {"1000", "النقدية والبنوك", "أصول"},
-                    {"1100", "العملاء", "أصول"},
-                    {"1200", "المخزون", "أصول"},
-                    {"2000", "الموردون", "خصوم"},
-                    {"3000", "رأس المال", "حقوق ملكية"},
-                    {"4000", "المبيعات", "إيرادات"},
-                    {"5000", "المشتريات", "مصروفات"},
-                    {"6000", "المصاريف", "مصروفات"},
-                    {"6100", "الرواتب", "مصاريف تشغيلية"},
-                    {"6200", "الإيجار", "مصاريف تشغيلية"},
-                    {"6300", "الكهرباء والماء", "مصاريف تشغيلية"},
-                    {"6400", "مصروفات تشغيلية", "مصاريف تشغيلية"}
-            };
-            for (String[] values : defaults) {
-                JSONObject account = new JSONObject();
-                account.put("code", values[0]);
-                account.put("name", values[1]);
-                account.put("type", values[2]);
-                account.put("openingBalance", 0);
-                accounts.put(account);
+        return store.chartAccounts();
+    }
+
+    private String nextAccountCode(JSONArray accounts) throws JSONException {
+        int max = 0;
+        for (int i = 0; i < accounts.length(); i++) {
+            String code = accounts.getJSONObject(i).optString("code");
+            try {
+                max = Math.max(max, Integer.parseInt(code));
+            } catch (NumberFormatException ignored) {
+                // Custom non-numeric codes do not affect the suggested numeric code.
             }
-            getSharedPreferences("accounting", MODE_PRIVATE).edit()
-                    .putString("chart_accounts", accounts.toString())
-                    .apply();
-            return accounts;
         }
-        return new JSONArray(raw);
+        int next = ((max / 100) + 1) * 100;
+        String candidate = Integer.toString(next);
+        while (hasCode(accounts, candidate)) {
+            next += 100;
+            candidate = Integer.toString(next);
+        }
+        return candidate;
+    }
+
+    private boolean hasCode(JSONArray items, String code) throws JSONException {
+        for (int i = 0; i < items.length(); i++) {
+            if (code.equals(items.getJSONObject(i).optString("code"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String nextPartyCode(JSONArray parties, String prefix) throws JSONException {
+        int max = 0;
+        for (int i = 0; i < parties.length(); i++) {
+            String code = parties.getJSONObject(i).optString("code");
+            if (code.startsWith(prefix)) {
+                try {
+                    max = Math.max(max, Integer.parseInt(code.substring(prefix.length())));
+                } catch (NumberFormatException ignored) {
+                    // Skip malformed legacy codes.
+                }
+            }
+        }
+        return String.format(Locale.US, "%s%04d", prefix, max + 1);
+    }
+
+    private String[] partyOptions(JSONArray parties) {
+        String[] options = new String[parties.length()];
+        for (int i = 0; i < parties.length(); i++) {
+            JSONObject party = parties.optJSONObject(i);
+            options[i] = party == null ? "" : party.optString("code")
+                    + " • " + party.optString("name");
+        }
+        return options;
+    }
+
+    private JSONObject selectedParty(JSONArray parties, Spinner spinner)
+            throws JSONException {
+        int index = spinner.getSelectedItemPosition();
+        if (index < 0 || index >= parties.length()) {
+            throw new IllegalArgumentException("Select a party.");
+        }
+        return parties.getJSONObject(index);
+    }
+
+    private void renderCustomers() {
+        content.addView(sectionHeader("العملاء", "عميل جديد",
+                () -> showCustomerDialog()));
+        try {
+            JSONArray customers = store.customers();
+            if (customers.length() == 0) {
+                content.addView(emptyState("لا يوجد عملاء",
+                        "أضف العملاء برموز ثابتة قبل تسجيل فواتير البيع."));
+                return;
+            }
+            for (int i = customers.length() - 1; i >= 0; i--) {
+                JSONObject customer = customers.getJSONObject(i);
+                LinearLayout card = card();
+                card.addView(text(customer.optString("code") + " • "
+                        + customer.optString("name"), 16, TEXT, true));
+                card.addView(text("الهاتف: " + customer.optString("phone"),
+                        13, MUTED, false), topMargin(4));
+                content.addView(card, bottomMargin(8));
+            }
+        } catch (JSONException error) {
+            content.addView(text("تعذر قراءة العملاء", 14, RED, true));
+        }
+    }
+
+    private void showCustomerDialog() {
+        LinearLayout form = form();
+        EditText code = input(form, "كود العميل");
+        EditText name = input(form, "اسم العميل");
+        EditText phone = input(form, "رقم الهاتف");
+        try {
+            code.setText(nextPartyCode(store.customers(), "C"));
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر إنشاء كود العميل", Toast.LENGTH_SHORT).show();
+        }
+        AlertDialog dialog = dialog("عميل جديد", form, () -> {
+            String customerCode = code.getText().toString().trim();
+            String customerName = name.getText().toString().trim();
+            if (customerCode.isEmpty() || customerName.isEmpty()) {
+                Toast.makeText(this, "أدخل كود العميل واسمه", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                JSONArray customers = store.customers();
+                for (int i = 0; i < customers.length(); i++) {
+                    JSONObject existing = customers.getJSONObject(i);
+                    if (customerCode.equals(existing.optString("code"))
+                            || customerName.equalsIgnoreCase(
+                            existing.optString("name").trim())) {
+                        Toast.makeText(this, "كود العميل أو اسمه مستخدم بالفعل",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                JSONObject customer = new JSONObject();
+                customer.put("code", customerCode);
+                customer.put("name", customerName);
+                customer.put("phone", phone.getText().toString().trim());
+                customer.put("createdAt", System.currentTimeMillis());
+                store.addCustomer(customer);
+                section = "العملاء";
+                render();
+            } catch (JSONException error) {
+                Toast.makeText(this, "تعذر حفظ العميل", Toast.LENGTH_SHORT).show();
+            }
+        });
+        dialog.show();
     }
 
     private void renderReports() {
@@ -491,19 +607,50 @@ public class AccountingActivity extends Activity {
                     store.sumExpenses(), RED), bottomMargin(8));
             content.addView(summaryCard("قيمة المخزون",
                     store.inventoryValue(), PRIMARY), bottomMargin(8));
-            content.addView(summaryCard("ذمم الموردين",
-                    store.sumUnpaidPurchases(), RED), bottomMargin(8));
-            double grossProfit = store.sumPaidInvoices()
-                    - store.sumPurchases() - store.sumExpenses();
-            content.addView(summaryCard("صافي الربح التقديري",
-                    grossProfit, grossProfit >= 0 ? GREEN : RED), bottomMargin(8));
+            double supplierBalance = Math.max(0,
+                    -accountBalanceByName("الموردون"));
+            content.addView(summaryCard("ذمم الموردين من الأستاذ",
+                    supplierBalance, RED), bottomMargin(8));
+            double netIncome = ledgerProfit();
+            content.addView(summaryCard("صافي نتيجة الأستاذ",
+                    netIncome, netIncome >= 0 ? GREEN : RED), bottomMargin(8));
         } catch (JSONException error) {
             content.addView(text("تعذر إنشاء التقرير", 14, RED, true));
         }
     }
 
+    private double ledgerProfit() throws JSONException {
+        double revenue = 0;
+        double expenses = 0;
+        JSONArray accounts = chartAccounts();
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject account = accounts.getJSONObject(i);
+            double balance = store.accountBalance(account.optString("code"));
+            String type = account.optString("type");
+            if ("إيرادات".equals(type)) {
+                revenue -= balance;
+            } else if ("مصروفات".equals(type)
+                    || "مصاريف تشغيلية".equals(type)) {
+                expenses += balance;
+            }
+        }
+        return revenue - expenses;
+    }
+
+    private double accountBalanceByName(String name) throws JSONException {
+        JSONArray accounts = chartAccounts();
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject account = accounts.getJSONObject(i);
+            if (name.equals(account.optString("name"))) {
+                return store.accountBalance(account.optString("code"));
+            }
+        }
+        return 0;
+    }
+
     private void renderJournal() {
-        content.addView(text("قيود اليومية", 18, TEXT, true), bottomMargin(8));
+        content.addView(sectionHeader("قيود اليومية", "قيد يومية جديد",
+                () -> showJournalEntryDialog()));
         try {
             JSONArray entries = store.journal();
             if (entries.length() == 0) {
@@ -517,10 +664,16 @@ public class AccountingActivity extends Activity {
                 card.addView(text(line.optString("date")
                                 + " • قيد " + line.optString("reference"),
                         13, MUTED, true));
-                card.addView(text(line.optString("account"), 16, TEXT, true),
+                card.addView(text(line.optString("accountCode") + " • "
+                                + line.optString("account"), 16, TEXT, true),
                         topMargin(4));
                 card.addView(text(line.optString("description"), 13, MUTED, false),
                         topMargin(3));
+                if (!line.optString("partyCode").isEmpty()) {
+                    card.addView(text(line.optString("partyCode") + " • "
+                            + line.optString("party"), 13, MUTED, false),
+                            topMargin(3));
+                }
                 double debit = line.optDouble("debit", 0);
                 double credit = line.optDouble("credit", 0);
                 card.addView(text("مدين " + money(debit)
@@ -533,37 +686,196 @@ public class AccountingActivity extends Activity {
         }
     }
 
+    private void showJournalEntryDialog() {
+        LinearLayout form = form();
+        JSONArray accounts;
+        try {
+            accounts = chartAccounts();
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر قراءة شجرة الحسابات", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (accounts.length() < 2) {
+            Toast.makeText(this, "أضف حسابين على الأقل قبل تسجيل القيد",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] options = new String[accounts.length()];
+        try {
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                options[i] = account.optString("code") + " • "
+                        + account.optString("name");
+            }
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر قراءة الحسابات", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        EditText reference = input(form, "رقم / مرجع القيد");
+        reference.setText("JE-" + System.currentTimeMillis());
+        EditText description = input(form, "شرح القيد");
+        Spinner debitAccount = spinner(form, options);
+        Spinner creditAccount = spinner(form, options);
+        if (accounts.length > 1) {
+            creditAccount.setSelection(1);
+        }
+        EditText amount = input(form, "المبلغ (ر.س)");
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        final String[] date = {today()};
+        Button dateButton = button("التاريخ: " + date[0], PRIMARY, Color.WHITE);
+        dateButton.setOnClickListener(v -> chooseDate(dateButton, date));
+        form.addView(dateButton, topMargin(8));
+
+        AlertDialog dialog = dialog("قيد يومية جديد", form, () -> {
+            String referenceValue = reference.getText().toString().trim();
+            String descriptionValue = description.getText().toString().trim();
+            String amountText = amount.getText().toString().trim();
+            if (referenceValue.isEmpty() || descriptionValue.isEmpty()
+                    || amountText.isEmpty()) {
+                Toast.makeText(this, "أدخل المرجع والشرح والمبلغ",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                JSONObject debit = selectedParty(accounts, debitAccount);
+                JSONObject credit = selectedParty(accounts, creditAccount);
+                if (debit.optString("code").equals(credit.optString("code"))) {
+                    Toast.makeText(this, "اختر حسابين مختلفين للقيد",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                double value = Double.parseDouble(amountText);
+                if (Double.isNaN(value) || Double.isInfinite(value) || value <= 0) {
+                    Toast.makeText(this, "المبلغ يجب أن يكون أكبر من صفر",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                store.addJournalEntry(date[0], referenceValue, descriptionValue,
+                        "", "", debit.optString("code"), credit.optString("code"), value);
+                section = "قيود اليومية";
+                render();
+            } catch (Exception error) {
+                Toast.makeText(this, "تعذر حفظ القيد؛ راجع الحسابات والمبلغ",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        dialog.show();
+    }
+
+    private void renderAccountStatement() {
+        content.addView(text("كشف حساب الأستاذ", 18, TEXT, true), bottomMargin(8));
+        try {
+            JSONArray accounts = chartAccounts();
+            if (accounts.length() == 0) {
+                content.addView(emptyState("لا توجد حسابات",
+                        "أضف حسابات من شجرة الحسابات أولًا."));
+                return;
+            }
+            String[] options = new String[accounts.length()];
+            int selectedIndex = 0;
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                options[i] = account.optString("code") + " • "
+                        + account.optString("name");
+                if (selectedAccountCode.equals(account.optString("code"))) {
+                    selectedIndex = i;
+                }
+            }
+            if (selectedAccountCode.isEmpty()) {
+                selectedAccountCode = accounts.getJSONObject(0).optString("code");
+            }
+            LinearLayout selector = form();
+            Spinner accountSpinner = spinner(selector, options);
+            accountSpinner.setSelection(selectedIndex);
+            Button showButton = button("عرض كشف الحساب", PRIMARY, Color.WHITE);
+            showButton.setOnClickListener(v -> {
+                try {
+                    selectedAccountCode = accounts.getJSONObject(
+                            accountSpinner.getSelectedItemPosition()).optString("code");
+                        render();
+                } catch (JSONException error) {
+                    Toast.makeText(this, "تعذر اختيار الحساب", Toast.LENGTH_SHORT).show();
+                }
+            });
+            selector.addView(showButton, topMargin(8));
+            content.addView(selector, bottomMargin(10));
+
+            JSONObject selected = accountAt(accounts, selectedAccountCode);
+            if (selected == null) {
+                return;
+            }
+            content.addView(text(selected.optString("code") + " • "
+                    + selected.optString("name"), 16, PRIMARY, true), bottomMargin(6));
+            double running = store.openingBalance(selectedAccountCode);
+            content.addView(summaryCard("الرصيد الافتتاحي", running,
+                    running >= 0 ? PRIMARY : RED), bottomMargin(8));
+            double totalDebit = 0;
+            double totalCredit = 0;
+            java.util.ArrayList<JSONObject> lines = store.journalLines();
+            for (JSONObject line : lines) {
+                if (!selectedAccountCode.equals(line.optString("accountCode"))) {
+                    continue;
+                }
+                double debit = line.optDouble("debit", 0);
+                double credit = line.optDouble("credit", 0);
+                running += debit - credit;
+                totalDebit += debit;
+                totalCredit += credit;
+                LinearLayout card = card();
+                card.addView(text(line.optString("date") + " • "
+                        + line.optString("reference"), 13, MUTED, true));
+                card.addView(text(line.optString("description"), 15, TEXT, true),
+                        topMargin(4));
+                card.addView(text("مدين " + money(debit)
+                        + " • دائن " + money(credit) + " • رصيد "
+                        + money(running) + " ر.س", 14, PRIMARY, true),
+                        topMargin(4));
+                content.addView(card, bottomMargin(8));
+            }
+            content.addView(summaryCard("إجمالي المدين", totalDebit, PRIMARY),
+                    topMargin(6));
+            content.addView(summaryCard("إجمالي الدائن", totalCredit, RED),
+                    topMargin(6));
+            content.addView(summaryCard("الرصيد الختامي", running,
+                    running >= 0 ? GREEN : RED), topMargin(6));
+        } catch (JSONException error) {
+            content.addView(text("تعذر إنشاء كشف الحساب", 14, RED, true));
+        }
+    }
+
+    private JSONObject accountAt(JSONArray accounts, String code) throws JSONException {
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject account = accounts.getJSONObject(i);
+            if (code.equals(account.optString("code"))) {
+                return account;
+            }
+        }
+        return null;
+    }
+
     private void renderCustomerStatement() {
         content.addView(text("كشف حساب عميل", 18, TEXT, true), bottomMargin(8));
         try {
-            JSONArray invoices = store.invoices();
-            if (invoices.length() == 0) {
+            JSONArray customers = store.customers();
+            if (customers.length() == 0) {
                 content.addView(emptyState("لا يوجد عملاء",
-                        "سجّل فاتورة مبيعات أولًا."));
+                        "أضف العملاء من تبويب العملاء أولًا."));
                 return;
             }
-            LinearLayout names = new LinearLayout(this);
-            names.setOrientation(LinearLayout.VERTICAL);
-            java.util.LinkedHashMap<String, Double> balances =
-                    new java.util.LinkedHashMap<>();
-            for (int i = 0; i < invoices.length(); i++) {
-                JSONObject item = invoices.getJSONObject(i);
-                String party = item.optString("party", "").trim();
-                if (!party.isEmpty()) {
-                    double balance = store.partyBalance("عميل", party);
-                    balances.put(party, balance);
-                }
-            }
-            for (java.util.Map.Entry<String, Double> entry : balances.entrySet()) {
+            for (int i = 0; i < customers.length(); i++) {
+                JSONObject customer = customers.getJSONObject(i);
+                double balance = store.partyBalance("عميل",
+                        customer.optString("code"));
                 LinearLayout card = card();
-                card.addView(text(entry.getKey(), 16, TEXT, true));
+                card.addView(text(customer.optString("code") + " • "
+                        + customer.optString("name"), 16, TEXT, true));
                 card.addView(text("الرصيد المستحق: "
-                                + money(Math.max(0, entry.getValue())) + " ر.س",
-                        14, entry.getValue() > 0 ? RED : GREEN, true),
+                                + money(Math.max(0, balance)) + " ر.س",
+                        14, balance > 0 ? RED : GREEN, true),
                         topMargin(4));
-                names.addView(card, bottomMargin(8));
+                content.addView(card, bottomMargin(8));
             }
-            content.addView(names);
         } catch (JSONException error) {
             content.addView(text("تعذر إنشاء كشف العملاء", 14, RED, true));
         }
@@ -585,9 +897,12 @@ public class AccountingActivity extends Activity {
                     continue;
                 }
                 LinearLayout card = card();
-                card.addView(text(name, 16, TEXT, true));
+                card.addView(text(supplier.optString("code") + " • " + name,
+                        16, TEXT, true));
                 card.addView(text("الرصيد المستحق: "
-                                + money(store.partyBalance("مورد", name) + supplier.optDouble("balance", 0))
+                                + money(store.partyBalance("مورد",
+                                supplier.optString("code"))
+                                * -1 + supplier.optDouble("balance", 0))
                                 + " ر.س",
                         14, RED, true), topMargin(4));
                 content.addView(card, bottomMargin(8));
@@ -600,28 +915,21 @@ public class AccountingActivity extends Activity {
     private void renderCustomerBalances() {
         content.addView(text("ميزان عملاء تفصيلي", 18, TEXT, true), bottomMargin(8));
         try {
-            JSONArray invoices = store.invoices();
-            java.util.LinkedHashMap<String, Double> balances =
-                    new java.util.LinkedHashMap<>();
-            for (int i = 0; i < invoices.length(); i++) {
-                JSONObject item = invoices.getJSONObject(i);
-                String party = item.optString("party", "").trim();
-                if (!party.isEmpty()) {
-                    double amount = store.partyBalance("عميل", party);
-                    balances.put(party, amount);
-                }
-            }
-            if (balances.isEmpty()) {
+            JSONArray customers = store.customers();
+            if (customers.length() == 0) {
                 content.addView(emptyState("لا توجد أرصدة عملاء",
-                        "ستظهر الأرصدة بعد تسجيل المبيعات."));
+                        "أضف العملاء وسجّل المبيعات."));
                 return;
             }
             double total = 0;
-            for (java.util.Map.Entry<String, Double> entry : balances.entrySet()) {
-                double balance = entry.getValue();
+            for (int i = 0; i < customers.length(); i++) {
+                JSONObject customer = customers.getJSONObject(i);
+                double balance = store.partyBalance("عميل",
+                        customer.optString("code"));
                 total += balance;
                 LinearLayout card = card();
-                card.addView(text(entry.getKey(), 16, TEXT, true));
+                card.addView(text(customer.optString("code") + " • "
+                        + customer.optString("name"), 16, TEXT, true));
                 card.addView(text(money(balance) + " ر.س",
                         15, balance > 0 ? RED : GREEN, true), topMargin(4));
                 content.addView(card, bottomMargin(8));
@@ -647,10 +955,11 @@ public class AccountingActivity extends Activity {
                 JSONObject supplier = suppliers.getJSONObject(i);
                 String name = supplier.optString("name", "").trim();
                 double balance = supplier.optDouble("balance", 0)
-                        + store.partyBalance("مورد", name);
+                        - store.partyBalance("مورد", supplier.optString("code"));
                 total += balance;
                 LinearLayout card = card();
-                card.addView(text(name, 16, TEXT, true));
+                card.addView(text(supplier.optString("code") + " • " + name,
+                        16, TEXT, true));
                 card.addView(text(money(balance) + " ر.س",
                         15, RED, true), topMargin(4));
                 content.addView(card, bottomMargin(8));
@@ -664,22 +973,13 @@ public class AccountingActivity extends Activity {
 
     private void renderTrialBalance() {
         content.addView(text("ميزان المراجعة", 18, TEXT, true), bottomMargin(8));
-        String[] accounts = {
-                "النقدية والبنوك",
-                "العملاء",
-                "المخزون",
-                "الموردون",
-                "المبيعات",
-                "المشتريات",
-                "المصاريف",
-                "إيرادات أخرى",
-                "مصروفات تشغيلية"
-        };
         try {
             double totalDebit = 0;
             double totalCredit = 0;
-            for (String account : accounts) {
-                double balance = store.accountBalance(account);
+            JSONArray accounts = chartAccounts();
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                double balance = store.accountBalance(account.optString("code"));
                 if (Math.abs(balance) < 0.005) {
                     continue;
                 }
@@ -688,7 +988,8 @@ public class AccountingActivity extends Activity {
                 totalDebit += debit;
                 totalCredit += credit;
                 LinearLayout card = card();
-                card.addView(text(account, 16, TEXT, true));
+                card.addView(text(account.optString("code") + " • "
+                        + account.optString("name"), 16, TEXT, true));
                 card.addView(text("مدين " + money(debit)
                                 + " • دائن " + money(credit) + " ر.س",
                         14, debit > 0 ? PRIMARY : RED, true), topMargin(4));
@@ -708,45 +1009,51 @@ public class AccountingActivity extends Activity {
     }
 
     private void renderBalanceSheet() {
-        content.addView(sectionHeader("الميزانية العمومية", "أرصدة الافتتاح",
-                () -> showOpeningBalanceDialog()));
+        content.addView(sectionHeader("الميزانية العمومية", "شجرة الحسابات",
+                () -> {
+                    section = "شجرة الحسابات";
+                    render();
+                }));
         try {
-            double receivables = store.sumInvoices() - store.sumPaidInvoices();
-            double inventory = store.inventoryValue();
-            double cash = store.sumTransfersIn() - store.sumTransfersOut()
-                    + store.sumPaidInvoices();
-            double assets = store.openingAssets() + cash + receivables + inventory;
-            double supplierLiabilities = store.sumUnpaidPurchases()
-                    + store.supplierBalances();
-            double liabilities = store.openingLiabilities() + supplierLiabilities;
-            double profit = store.sumPaidInvoices() - store.sumPurchases()
-                    - store.sumExpenses();
-            double equity = store.openingEquity() + profit;
+            double assets = 0;
+            double liabilities = 0;
+            double equity = 0;
+            double revenue = 0;
+            double expenses = 0;
+            JSONArray accounts = chartAccounts();
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject account = accounts.getJSONObject(i);
+                double balance = store.accountBalance(account.optString("code"));
+                String type = account.optString("type");
+                if ("أصول".equals(type)) {
+                    assets += balance;
+                } else if ("خصوم".equals(type)) {
+                    liabilities -= balance;
+                } else if ("حقوق ملكية".equals(type)) {
+                    equity -= balance;
+                } else if ("إيرادات".equals(type)) {
+                    revenue -= balance;
+                } else if ("مصروفات".equals(type)
+                        || "مصاريف تشغيلية".equals(type)) {
+                    expenses += balance;
+                }
+            }
+            double profit = revenue - expenses;
+            equity += profit;
             double difference = assets - liabilities - equity;
 
             content.addView(text("الأصول", 16, PRIMARY, true), bottomMargin(6));
-            content.addView(summaryCard("النقدية وما يعادلها", cash, GREEN), bottomMargin(6));
-            content.addView(summaryCard("الذمم المدينة", receivables, GREEN), bottomMargin(6));
-            content.addView(summaryCard("المخزون", inventory, PRIMARY), bottomMargin(6));
-            content.addView(summaryCard("أصول افتتاحية", store.openingAssets(),
-                    PRIMARY), bottomMargin(10));
-
+            content.addView(summaryCard("إجمالي الأصول", assets, GREEN), bottomMargin(10));
             content.addView(text("الخصوم", 16, RED, true), bottomMargin(6));
-            content.addView(summaryCard("ذمم الموردين",
-                    supplierLiabilities, RED), bottomMargin(6));
-            content.addView(summaryCard("خصوم افتتاحية",
-                    store.openingLiabilities(), RED), bottomMargin(10));
-
+            content.addView(summaryCard("إجمالي الخصوم", liabilities, RED),
+                    bottomMargin(10));
             content.addView(text("حقوق الملكية", 16, GREEN, true), bottomMargin(6));
-            content.addView(summaryCard("حقوق الملكية الافتتاحية",
-                    store.openingEquity(), PRIMARY), bottomMargin(6));
-            content.addView(summaryCard("النتيجة التقديرية",
+            content.addView(summaryCard("حقوق الملكية بعد نتيجة الفترة",
+                    equity, equity >= 0 ? GREEN : RED), bottomMargin(6));
+            content.addView(summaryCard("الإيرادات", revenue, GREEN), bottomMargin(6));
+            content.addView(summaryCard("المصروفات", expenses, RED), bottomMargin(6));
+            content.addView(summaryCard("صافي نتيجة الفترة",
                     profit, profit >= 0 ? GREEN : RED), bottomMargin(10));
-
-            content.addView(summaryCard("إجمالي الأصول",
-                    assets, PRIMARY), bottomMargin(6));
-            content.addView(summaryCard("إجمالي الخصوم وحقوق الملكية",
-                    liabilities + equity, PRIMARY), bottomMargin(6));
             content.addView(summaryCard("فرق الميزانية",
                     difference, Math.abs(difference) < 0.01 ? GREEN : RED),
                     bottomMargin(6));
@@ -757,7 +1064,19 @@ public class AccountingActivity extends Activity {
 
     private void showPurchaseDialog() {
         LinearLayout form = form();
-        EditText supplier = input(form, "اسم المورد");
+        JSONArray suppliers;
+        try {
+            suppliers = store.suppliers();
+            if (suppliers.length() == 0) {
+                Toast.makeText(this, "أضف المورد أولًا من تبويب الموردون",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر قراءة الموردين", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Spinner supplier = spinner(form, partyOptions(suppliers));
         EditText itemName = input(form, "اسم الصنف المشتري");
         EditText quantity = input(form, "الكمية");
         EditText amount = input(form, "قيمة فاتورة الشراء (ر.س)");
@@ -772,21 +1091,29 @@ public class AccountingActivity extends Activity {
         form.addView(dateButton, topMargin(8));
 
         AlertDialog dialog = dialog("فاتورة شراء", form, () -> {
-            if (supplier.getText().toString().trim().isEmpty()
-                    || amount.getText().toString().trim().isEmpty()
+            if (amount.getText().toString().trim().isEmpty()
                     || itemName.getText().toString().trim().isEmpty()) {
-                Toast.makeText(this, "أكمل بيانات المورد والصنف والقيمة",
+                Toast.makeText(this, "أكمل بيانات الصنف والقيمة",
                         Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
+                JSONObject selectedSupplier = selectedParty(suppliers, supplier);
+                String supplierName = selectedSupplier.optString("name");
                 double purchaseAmount = Double.parseDouble(
                         amount.getText().toString().trim());
                 double purchasedQuantity = parseAmount(quantity);
+                if (!isPositiveFinite(purchaseAmount)
+                        || !isPositiveFinite(purchasedQuantity)) {
+                    Toast.makeText(this, "القيمة والكمية يجب أن تكونا أكبر من صفر",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 JSONObject purchase = new JSONObject();
                 JSONArray purchases = store.purchases();
                 purchase.put("number", store.nextNumber(purchases));
-                purchase.put("supplier", supplier.getText().toString().trim());
+                purchase.put("supplierCode", selectedSupplier.optString("code"));
+                purchase.put("supplier", supplierName);
                 purchase.put("item", itemName.getText().toString().trim());
                 purchase.put("quantity", purchasedQuantity);
                 purchase.put("amount", purchaseAmount);
@@ -798,20 +1125,14 @@ public class AccountingActivity extends Activity {
                 addOrUpdateInventory(itemName.getText().toString().trim(),
                         purchasedQuantity, purchaseAmount);
 
-                JSONObject supplierRecord = findOrCreateSupplier(
-                        supplier.getText().toString().trim());
-                if (!"مدفوعة".equals(status.getSelectedItem().toString())) {
-                    supplierRecord.put("balance",
-                            supplierRecord.optDouble("balance", 0) + purchaseAmount);
-                    saveSupplierRecord(supplierRecord);
-                }
+                findOrCreateSupplier(supplierName);
                 store.addJournalEntry(
                         date[0],
                         "شراء-" + purchase.optInt("number"),
                         "فاتورة شراء " + itemName.getText().toString().trim(),
-                        supplier.getText().toString().trim(),
+                        supplierName,
                         "مورد",
-                        "المشتريات",
+                        "المخزون",
                         "مدفوعة".equals(status.getSelectedItem().toString())
                                 ? "النقدية والبنوك" : "الموردون",
                         purchaseAmount);
@@ -842,25 +1163,34 @@ public class AccountingActivity extends Activity {
             try {
                 double qty = parseAmount(quantity);
                 double unitCost = parseAmount(cost);
+                if (!isNonNegativeFinite(qty) || !isNonNegativeFinite(unitCost)) {
+                    Toast.makeText(this, "أدخل كمية وتكلفة صحيحتين",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 JSONArray items = store.inventory();
                 int existing = findInventoryIndex(items,
                         name.getText().toString().trim());
-                JSONObject item = existing >= 0
-                        ? items.getJSONObject(existing) : new JSONObject();
-                item.put("number", existing >= 0
-                        ? item.optInt("number")
-                        : store.nextNumber(items));
+                if (existing >= 0) {
+                    Toast.makeText(this, "الصنف موجود؛ سجّل الكمية الإضافية من المشتريات",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                JSONObject item = new JSONObject();
+                item.put("number", store.nextNumber(items));
                 item.put("name", name.getText().toString().trim());
-                item.put("quantity", existing >= 0
-                        ? item.optDouble("quantity", 0) + qty : qty);
+                item.put("quantity", qty);
                 item.put("cost", unitCost);
                 item.put("updatedAt", System.currentTimeMillis());
-                if (existing >= 0) {
-                    items.put(existing, item);
-                } else {
-                    items.put(item);
-                }
+                items.put(item);
                 store.saveInventory(items);
+                double openingValue = qty * unitCost;
+                if (openingValue > 0) {
+                    store.addJournalEntry(today(),
+                            "OPEN-INV-" + item.optInt("number"),
+                            "رصيد افتتاحي للمخزون " + item.optString("name"),
+                            "", "", "المخزون", "رأس المال", openingValue);
+                }
                 section = "المخزون";
                 render();
             } catch (Exception error) {
@@ -873,28 +1203,60 @@ public class AccountingActivity extends Activity {
 
     private void showSupplierDialog() {
         LinearLayout form = form();
+        EditText code = input(form, "كود المورد");
         EditText name = input(form, "اسم المورد");
         EditText phone = input(form, "رقم الهاتف");
         EditText balance = input(form, "الرصيد الافتتاحي المستحق");
         EditText note = input(form, "ملاحظات");
         balance.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        try {
+            code.setText(nextPartyCode(store.suppliers(), "V"));
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر إنشاء كود المورد", Toast.LENGTH_SHORT).show();
+        }
 
         AlertDialog dialog = dialog("مورد جديد", form, () -> {
-            if (name.getText().toString().trim().isEmpty()) {
-                Toast.makeText(this, "أدخل اسم المورد", Toast.LENGTH_SHORT).show();
+            String supplierCode = code.getText().toString().trim();
+            String supplierName = name.getText().toString().trim();
+            if (supplierCode.isEmpty() || supplierName.isEmpty()) {
+                Toast.makeText(this, "أدخل كود المورد واسمه", Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
-                JSONObject supplier = new JSONObject();
                 JSONArray suppliers = store.suppliers();
+                for (int i = 0; i < suppliers.length(); i++) {
+                    JSONObject existing = suppliers.getJSONObject(i);
+                    if (supplierCode.equals(existing.optString("code"))
+                            || supplierName.equalsIgnoreCase(
+                            existing.optString("name").trim())) {
+                        Toast.makeText(this, "كود المورد أو اسمه مستخدم بالفعل",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                JSONObject supplier = new JSONObject();
                 supplier.put("number", store.nextNumber(suppliers));
-                supplier.put("name", name.getText().toString().trim());
+                supplier.put("code", supplierCode);
+                supplier.put("name", supplierName);
                 supplier.put("phone", phone.getText().toString().trim());
-                supplier.put("balance", parseAmount(balance));
+                supplier.put("openingPosted", true);
+                double openingBalance = parseAmount(balance);
+                if (!isNonNegativeFinite(openingBalance)) {
+                    Toast.makeText(this, "الرصيد الافتتاحي لا يمكن أن يكون سالبًا",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                supplier.put("balance", 0);
                 supplier.put("note", note.getText().toString().trim());
                 supplier.put("createdAt", System.currentTimeMillis());
                 store.addSupplier(supplier);
+                if (openingBalance > 0) {
+                    store.addJournalEntry(today(), "OPEN-" + supplierCode,
+                            "الرصيد الافتتاحي للمورد " + supplierName,
+                            supplierName, "مورد", "رأس المال", "الموردون",
+                            openingBalance);
+                }
                 section = "الموردون";
                 render();
             } catch (Exception error) {
@@ -944,11 +1306,13 @@ public class AccountingActivity extends Activity {
         JSONObject item = index >= 0 ? items.getJSONObject(index) : new JSONObject();
         double oldQuantity = item.optDouble("quantity", 0);
         double oldCost = item.optDouble("cost", 0);
-        double unitCost = quantity > 0 ? purchaseAmount / quantity : oldCost;
+        double newQuantity = oldQuantity + quantity;
+        double unitCost = newQuantity > 0
+                ? (oldQuantity * oldCost + purchaseAmount) / newQuantity : oldCost;
         item.put("number", index >= 0 ? item.optInt("number") : store.nextNumber(items));
         item.put("name", name);
-        item.put("quantity", oldQuantity + quantity);
-        item.put("cost", quantity > 0 ? unitCost : oldCost);
+        item.put("quantity", newQuantity);
+        item.put("cost", unitCost);
         item.put("updatedAt", System.currentTimeMillis());
         if (index >= 0) {
             items.put(index, item);
@@ -978,6 +1342,7 @@ public class AccountingActivity extends Activity {
         }
         JSONObject item = new JSONObject();
         item.put("number", store.nextNumber(items));
+        item.put("code", nextPartyCode(items, "V"));
         item.put("name", name);
         item.put("phone", "");
         item.put("balance", 0);
@@ -988,15 +1353,20 @@ public class AccountingActivity extends Activity {
         return item;
     }
 
-    private void saveSupplierRecord(JSONObject supplier) throws JSONException {
-        JSONArray items = store.suppliers();
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.getJSONObject(i);
-            if (supplier.optString("name").equals(item.optString("name"))) {
-                items.put(i, supplier);
-                store.put("suppliers", items);
-                return;
-            }
+    private String expenseAccountName(String category) {
+        switch (category) {
+            case "رواتب":
+                return "الرواتب";
+            case "إيجار":
+                return "الإيجار";
+            case "كهرباء وماء":
+                return "الكهرباء والماء";
+            case "نقل":
+            case "صيانة":
+            case "مواد تشغيل":
+                return "مصروفات تشغيلية";
+            default:
+                return "المصاريف";
         }
     }
 
@@ -1129,9 +1499,24 @@ public class AccountingActivity extends Activity {
 
     private void showInvoiceDialog() {
         LinearLayout form = form();
-        EditText party = input(form, "اسم العميل");
+        JSONArray customers;
+        try {
+            customers = store.customers();
+            if (customers.length() == 0) {
+                Toast.makeText(this, "أضف العميل أولًا من تبويب العملاء",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر قراءة العملاء", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Spinner customer = spinner(form, partyOptions(customers));
         EditText amount = input(form, "قيمة الفاتورة (ر.س)");
+        EditText paidAmount = input(form, "المبلغ المحصل (للفاتورة الجزئية)");
         amount.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        paidAmount.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         Spinner status = spinner(form, new String[]{"مدفوعة", "غير مدفوعة", "جزئية"});
         final String[] date = {today()};
@@ -1140,23 +1525,46 @@ public class AccountingActivity extends Activity {
         form.addView(dateButton, topMargin(8));
 
         AlertDialog dialog = dialog("فاتورة جديدة", form,
-                () -> saveInvoice(party, amount, status, date[0]));
+                () -> saveInvoice(customers, customer, amount, paidAmount,
+                        status, date[0]));
         dialog.show();
     }
 
-    private void saveInvoice(EditText party, EditText amount,
-                             Spinner status, String date) {
-        if (party.getText().toString().trim().isEmpty()
-                || amount.getText().toString().trim().isEmpty()) {
-            Toast.makeText(this, "أدخل اسم العميل وقيمة الفاتورة", Toast.LENGTH_SHORT).show();
+    private void saveInvoice(JSONArray customers, Spinner customer, EditText amount,
+                             EditText paidAmount, Spinner status, String date) {
+        if (amount.getText().toString().trim().isEmpty()) {
+            Toast.makeText(this, "أدخل قيمة الفاتورة", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
+            JSONObject selectedCustomer = selectedParty(customers, customer);
             JSONObject item = new JSONObject();
             JSONArray list = store.invoices();
+            double invoiceAmount = Double.parseDouble(amount.getText().toString().trim());
+            if (!isPositiveFinite(invoiceAmount)) {
+                Toast.makeText(this, "قيمة الفاتورة يجب أن تكون أكبر من صفر",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            double collectedAmount;
+            if ("مدفوعة".equals(status.getSelectedItem().toString())) {
+                collectedAmount = invoiceAmount;
+            } else if ("جزئية".equals(status.getSelectedItem().toString())) {
+                collectedAmount = parseAmount(paidAmount);
+                if (!isPositiveFinite(collectedAmount)
+                        || collectedAmount >= invoiceAmount) {
+                    Toast.makeText(this, "التحصيل الجزئي يجب أن يكون بين صفر وقيمة الفاتورة",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            } else {
+                collectedAmount = 0;
+            }
             item.put("number", store.nextNumber(list));
-            item.put("party", party.getText().toString().trim());
-            item.put("amount", Double.parseDouble(amount.getText().toString().trim()));
+            item.put("partyCode", selectedCustomer.optString("code"));
+            item.put("party", selectedCustomer.optString("name"));
+            item.put("amount", invoiceAmount);
+            item.put("paidAmount", collectedAmount);
             item.put("status", status.getSelectedItem().toString());
             item.put("date", date);
             item.put("createdAt", System.currentTimeMillis());
@@ -1171,7 +1579,7 @@ public class AccountingActivity extends Activity {
                     "العملاء",
                     "المبيعات",
                     saleAmount);
-            if ("مدفوعة".equals(item.optString("status"))) {
+            if (collectedAmount > 0) {
                 store.addJournalEntry(
                         date,
                         "تحصيل-" + item.optInt("number"),
@@ -1180,9 +1588,9 @@ public class AccountingActivity extends Activity {
                         "عميل",
                         "النقدية والبنوك",
                         "العملاء",
-                        saleAmount);
+                        collectedAmount);
             }
-            section = "الفواتير";
+            section = "المبيعات";
             render();
         } catch (Exception error) {
             Toast.makeText(this, "قيمة الفاتورة غير صحيحة", Toast.LENGTH_SHORT).show();
@@ -1193,8 +1601,18 @@ public class AccountingActivity extends Activity {
         LinearLayout form = form();
         EditText party = input(form, "الجهة / الحساب");
         Spinner type = spinner(form, new String[]{"وارد", "صادر"});
-        EditText from = input(form, "الحساب أو البنك المرسل");
-        EditText to = input(form, "الحساب أو البنك المستقبل");
+        JSONArray accounts;
+        try {
+            accounts = chartAccounts();
+        } catch (JSONException error) {
+            Toast.makeText(this, "تعذر قراءة شجرة الحسابات", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Spinner from = spinner(form, partyOptions(accounts));
+        Spinner to = spinner(form, partyOptions(accounts));
+        if (accounts.length() > 1) {
+            to.setSelection(1);
+        }
         EditText amount = input(form, "قيمة التحويل (ر.س)");
         amount.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -1204,24 +1622,38 @@ public class AccountingActivity extends Activity {
         form.addView(dateButton, topMargin(8));
 
         AlertDialog dialog = dialog("تحويل جديد", form, () -> {
-            if (party.getText().toString().trim().isEmpty()
-                    || amount.getText().toString().trim().isEmpty()) {
-                Toast.makeText(this, "أدخل بيانات التحويل وقيمته", Toast.LENGTH_SHORT).show();
+            if (amount.getText().toString().trim().isEmpty()) {
+                Toast.makeText(this, "أدخل قيمة التحويل", Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
+                JSONObject fromAccount = selectedParty(accounts, from);
+                JSONObject toAccount = selectedParty(accounts, to);
+                if (fromAccount.optString("code").equals(toAccount.optString("code"))) {
+                    Toast.makeText(this, "اختر حسابين مختلفين للتحويل",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 JSONObject item = new JSONObject();
                 JSONArray list = store.transfers();
                 item.put("number", store.nextNumber(list));
                 item.put("party", party.getText().toString().trim());
                 item.put("type", type.getSelectedItem().toString());
-                item.put("from", from.getText().toString().trim());
-                item.put("to", to.getText().toString().trim());
-                item.put("amount", Double.parseDouble(amount.getText().toString().trim()));
+                item.put("fromCode", fromAccount.optString("code"));
+                item.put("from", fromAccount.optString("name"));
+                item.put("toCode", toAccount.optString("code"));
+                item.put("to", toAccount.optString("name"));
+                double transferAmount = Double.parseDouble(
+                        amount.getText().toString().trim());
+                if (!isPositiveFinite(transferAmount)) {
+                    Toast.makeText(this, "قيمة التحويل يجب أن تكون أكبر من صفر",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                item.put("amount", transferAmount);
                 item.put("date", date[0]);
                 item.put("createdAt", System.currentTimeMillis());
                 store.addTransfer(item);
-                double transferAmount = item.optDouble("amount", 0);
                 store.addJournalEntry(
                         date[0],
                         "تحويل-" + item.optInt("number"),
@@ -1229,8 +1661,8 @@ public class AccountingActivity extends Activity {
                                 + " إلى " + item.optString("to"),
                         item.optString("party"),
                         "حساب",
-                        "النقدية والبنوك",
-                        "النقدية والبنوك",
+                        toAccount.optString("code"),
+                        fromAccount.optString("code"),
                         transferAmount);
                 section = "التحويلات";
                 render();
@@ -1266,7 +1698,14 @@ public class AccountingActivity extends Activity {
                 JSONArray list = store.expenses();
                 item.put("number", store.nextNumber(list));
                 item.put("category", category.getSelectedItem().toString());
-                item.put("amount", Double.parseDouble(amount.getText().toString().trim()));
+                double expenseAmount = Double.parseDouble(
+                        amount.getText().toString().trim());
+                if (!isPositiveFinite(expenseAmount)) {
+                    Toast.makeText(this, "قيمة المصروف يجب أن تكون أكبر من صفر",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                item.put("amount", expenseAmount);
                 item.put("note", note.getText().toString().trim());
                 item.put("date", date[0]);
                 item.put("createdAt", System.currentTimeMillis());
@@ -1277,7 +1716,7 @@ public class AccountingActivity extends Activity {
                         "مصروف " + item.optString("category"),
                         item.optString("category"),
                         "مصروف",
-                        "المصاريف",
+                        expenseAccountName(item.optString("category")),
                         "النقدية والبنوك",
                         item.optDouble("amount", 0));
                 section = "المصاريف";
@@ -1349,8 +1788,10 @@ public class AccountingActivity extends Activity {
                 .create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(view -> {
+                    int generationBeforeSave = renderGeneration;
                     save.run();
-                    if (dialog.isShowing()) {
+                    if (dialog.isShowing()
+                            && renderGeneration != generationBeforeSave) {
                         dialog.dismiss();
                     }
                 }));
@@ -1376,6 +1817,14 @@ public class AccountingActivity extends Activity {
     private double parseAmount(EditText field) throws NumberFormatException {
         String value = field.getText().toString().trim();
         return value.isEmpty() ? 0 : Double.parseDouble(value);
+    }
+
+    private boolean isPositiveFinite(double value) {
+        return !Double.isNaN(value) && !Double.isInfinite(value) && value > 0;
+    }
+
+    private boolean isNonNegativeFinite(double value) {
+        return !Double.isNaN(value) && !Double.isInfinite(value) && value >= 0;
     }
 
     private LinearLayout sectionHeader(String title, String action, Runnable listener) {
