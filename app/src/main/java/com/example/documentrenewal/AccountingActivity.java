@@ -716,7 +716,7 @@ public class AccountingActivity extends Activity {
         EditText description = input(form, "شرح القيد");
         Spinner debitAccount = spinner(form, options);
         Spinner creditAccount = spinner(form, options);
-        if (accounts.length > 1) {
+        if (accounts.length() > 1) {
             creditAccount.setSelection(1);
         }
         EditText amount = input(form, "المبلغ (ر.س)");
