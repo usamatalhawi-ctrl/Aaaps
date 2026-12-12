@@ -7,7 +7,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.documentrenewal"
+        applicationId = "com.usamatalhawi.mahasaba"
         minSdk = 23
         targetSdk = 34
         versionCode = 1
