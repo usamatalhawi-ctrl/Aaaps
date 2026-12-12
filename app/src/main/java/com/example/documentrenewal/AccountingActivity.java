@@ -229,11 +229,6 @@ public class AccountingActivity extends Activity {
             case "التصنيع":
                 renderProduction();
                 break;
-            case "سجل المستندات":
-                startActivity(new Intent(this, MainActivity.class));
-                section = "نظرة عامة";
-                render();
-                break;
             default:
                 renderOverview();
         }
