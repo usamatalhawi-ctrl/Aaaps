@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -24,10 +25,13 @@ import org.json.JSONObject;
 
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.Calendar;
 import java.util.Locale;
 
 public class AccountingActivity extends Activity {
+    private static final int REQUEST_ACCOUNTING_PDF = 45;
     private static final int PRIMARY = Color.rgb(38, 99, 169);
     private static final int GREEN = Color.rgb(38, 139, 99);
     private static final int RED = Color.rgb(180, 67, 67);
@@ -308,6 +312,9 @@ public class AccountingActivity extends Activity {
 
     private void renderReports() {
         content.addView(text("التقارير المالية", 18, TEXT, true), bottomMargin(10));
+        LinearLayout reportActions = row();
+        reportActions.addView(actionButton("تصدير PDF", this::requestAccountingPdfReport));
+        content.addView(reportActions, bottomMargin(10));
         try {
             content.addView(summaryCard("مبيعات الفواتير",
                     store.sumInvoices(), PRIMARY), bottomMargin(8));
@@ -829,6 +836,40 @@ public class AccountingActivity extends Activity {
     private String formatOpening(double value) {
         DecimalFormat format = new DecimalFormat("0.##");
         return format.format(value);
+    }
+
+    private void requestAccountingPdfReport() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        intent.putExtra(Intent.EXTRA_TITLE, "accounting-financial-reports.pdf");
+        startActivityForResult(intent, REQUEST_ACCOUNTING_PDF);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_ACCOUNTING_PDF
+                || resultCode != RESULT_OK
+                || data == null
+                || data.getData() == null) {
+            return;
+        }
+        try {
+            Uri uri = data.getData();
+            OutputStream output = getContentResolver().openOutputStream(uri);
+            if (output == null) {
+                throw new IOException("تعذر فتح مكان حفظ التقرير");
+            }
+            try (OutputStream stream = output) {
+                AccountingPdfReport.write(stream, store);
+            }
+            Toast.makeText(this, "تم إنشاء تقرير PDF المحاسبي",
+                    Toast.LENGTH_LONG).show();
+        } catch (IOException | JSONException error) {
+            Toast.makeText(this, "تعذر إنشاء تقرير PDF",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void renderTransfers() {
